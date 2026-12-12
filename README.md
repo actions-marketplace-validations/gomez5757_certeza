@@ -2,17 +2,29 @@
 
 **English** · [Español](docs/i18n/README.es.md) · [中文](docs/i18n/README.zh.md) · [हिन्दी](docs/i18n/README.hi.md) · [Português](docs/i18n/README.pt.md) · [Français](docs/i18n/README.fr.md) · [Deutsch](docs/i18n/README.de.md) · [日本語](docs/i18n/README.ja.md) · [한국어](docs/i18n/README.ko.md) · [Русский](docs/i18n/README.ru.md) · [العربية](docs/i18n/README.ar.md)
 
-Local-first project memory for AI agents (Claude Code, Codex, Antigravity and any agent that can run Python).
-It keeps what a project knows in plain files inside the project, answers questions with the exact sentence that holds the answer, and **abstains instead of guessing** when the memory does not contain it.
+Local-first memory for AI agents in plain Markdown, JSONL and SQLite FTS5 — **0 mandatory dependencies, 0 resident servers, and verifiable abstention instead of hallucination.**
+Unlike Mem0 (FastAPI + Postgres/pgvector + Neo4j) or Zep/Graphiti (graph server/cloud), `certeza` runs from one Python stdlib file inside your project, keeps agent boot under 12 KB, and says *"not found"* when your memory does not hold the answer.
 
-- **Plain files you can read and diff:** Markdown for state, lessons and notes, JSONL for decisions, a local SQLite index that can be rebuilt at any time.
-- **0 mandatory dependencies:** the engine is one Python file that runs on the standard library.
-- **0 resident servers:** every feature is a short command or an agent hook.
-- **Abstention-first retrieval:** if no passage links the words you asked about, `ask` says so.
-- **Optional end-to-end encrypted cloud copy:** AES-256-GCM, encrypted on your machine, stored in a vault you own.
-- **Technical and non-technical projects:** code repositories, but also email, sales, operations or study folders, as long as an AI agent operates it.
+- **Plain files you can read and diff:** Markdown for state, lessons and notes, JSONL for decisions, a local SQLite FTS5 index that can be rebuilt at any time.
+- **0 mandatory dependencies & 0 resident servers:** runs on Python 3.10+ stdlib via short CLI commands, agent hooks, or a local MCP `stdio` server.
+- **Abstention-first retrieval:** 91.3% no-deception rate on 345 hard traps (`evaluar.py --duro`); if no passage links what you asked, `ask` abstains instead of guessing.
+- **Optional E2EE cloud & desktop app:** `MEM3` AES-256-GCM encrypted vault, native Tauri v2 desktop app, optional self-hosted team server (`certeza-server`), and zero-LLM Git PR gate (`certeza-puerta`).
+- **Technical and non-technical projects:** code repos, law/consulting case files, operations or study folders.
 
 > Status: **v1.0.0** open-source release (MIT). Full Spanish/English CLI (`--lang en|es`) and desktop UI, 2,500+ automated tests, and statically audited with Cloudflare `security-audit` and Google `mantis` threat-modeling.
+
+![certeza abstention demo](docs/imagenes/abstencion-demo.gif)
+
+### Why certeza vs Mem0, Zep/Graphiti, and raw `CLAUDE.md` (2026)
+
+| | **certeza** | **Mem0** | **Zep / Graphiti** | **Raw `CLAUDE.md`** |
+| --- | --- | --- | --- | --- |
+| **Runtime stack** | 1 Python stdlib file + SQLite FTS5 | FastAPI + Postgres/pgvector + Neo4j | Graph server / cloud service | Flat text file |
+| **Mandatory dependencies** | **0** (optional ONNX/cloud extras) | Database + vector + graph stack | Graph DB + LLM extraction | 0 |
+| **Abstention on missing facts** | **First-class** (verifiable receipts, 91.3% no-deception on Hard v2) | Vector top-k (always returns chunks) | Graph/vector retrieval | Depends on LLM context |
+| **Agent boot overhead** | **≤ 12 KB** (~3k tokens) + 130–170 tok/hit | Per-query API / extraction calls | Per-query graph calls | Grows unbounded until degraded |
+| **Human-editable files** | Plain Markdown + JSONL (Obsidian-safe) | Database records | Graph nodes/edges | Plain Markdown |
+| **Privacy / Offline** | `air-gapped` enforced in code + E2EE `MEM3` | Self-host stack or cloud | Self-host graph or cloud | Local only |
 
 ![certeza desktop app](docs/imagenes/app-oscuro.png)
 
@@ -21,6 +33,13 @@ It keeps what a project knows in plain files inside the project, answers questio
 ## Quickstart (2 minutes)
 
 You need Python 3.10+ and Git. The engine looks for certeza in `~/certeza` or in `$CERTEZA_HOME`.
+
+**One-line setup (Linux/macOS):**
+```bash
+git clone https://github.com/gomez5757/certeza.git ~/certeza && python3 ~/certeza/certeza.py montar .
+```
+
+**Agent / machine-to-machine (`SKILL.md` + MCP):** `montar` installs `AGENTS.md` instructions, session hooks, and ready-to-use agent skills (`skills/memoria/SKILL.md`, `skills/automejora/SKILL.md`) so Claude Code, Codex, Cursor, Windsurf or Antigravity can read and maintain project memory automatically. See [llms.txt](llms.txt) for an agent-compact index.
 
 **Linux and macOS**
 
@@ -201,3 +220,5 @@ Personal preferences (language, local paths, tools) go in `~/.certeza/reglas-per
 ## Contributing and security
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md). Licensed under the [MIT License](LICENSE).
+
+> **Teams, regulated firms & air-gapped deployments:** Individual local use is 100% free under MIT with no limits. If you are deploying `certeza` across a team (`certeza-server`, RBAC, quarantine approval, AEPD compliance or air-gapped workstations), open a GitHub issue tagged `team` so we can prioritize what you need.

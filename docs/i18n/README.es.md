@@ -2,17 +2,29 @@
 
 [English](../../README.md) · **Español** · [中文](README.zh.md) · [हिन्दी](README.hi.md) · [Português](README.pt.md) · [Français](README.fr.md) · [Deutsch](README.de.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Русский](README.ru.md) · [العربية](README.ar.md)
 
-Memoria de proyecto local para agentes de IA (Claude Code, Codex, Antigravity y cualquier agente que pueda ejecutar Python).
-Guarda lo que sabe un proyecto en archivos de texto plano dentro del propio proyecto, responde a las preguntas con la frase exacta que contiene la respuesta y **se abstiene en lugar de adivinar** cuando la memoria no la tiene.
+Memoria local para agentes de IA en Markdown, JSONL y SQLite FTS5 — **0 dependencias obligatorias, 0 servidores residentes y abstención verificable en lugar de inventar.**
+A diferencia de Mem0 (FastAPI + Postgres/pgvector + Neo4j) o Zep/Graphiti (servidor de grafos/nube), `certeza` corre desde un solo archivo Python con biblioteca estándar dentro de tu proyecto, mantiene el arranque por debajo de 12 KB y responde *"sin resultados"* cuando el dato no está en la memoria.
 
-- **Archivos de texto plano que puedes leer y comparar:** Markdown para el estado, las lecciones y las notas, JSONL para las decisiones y un índice SQLite local que se puede reconstruir en cualquier momento.
-- **0 dependencias obligatorias:** el motor es un único archivo de Python que funciona solo con la biblioteca estándar.
-- **0 servidores residentes:** cada función es un comando corto o un hook del agente.
-- **Búsqueda que prioriza la abstención:** si ningún pasaje relaciona las palabras por las que has preguntado, `ask` lo dice.
-- **Copia opcional en la nube con cifrado de extremo a extremo:** AES-256-GCM, cifrada en tu equipo y guardada en un almacén que es tuyo.
-- **Proyectos técnicos y no técnicos:** repositorios de código, pero también carpetas de correo, ventas, operaciones o estudio, siempre que las gestione un agente de IA.
+- **Archivos de texto plano que puedes leer y comparar:** Markdown para el estado, las lecciones y las notas, JSONL para las decisiones y un índice SQLite FTS5 local reconstruible en cualquier momento.
+- **0 dependencias obligatorias y 0 servidores residentes:** corre en Python 3.10+ mediante comandos cortos, hooks o servidor MCP `stdio`.
+- **Búsqueda con abstención verificable:** 91,3 % de tasa de no-engaño en 345 trampas difíciles (`evaluar.py --duro`).
+- **Nube E2EE opcional y app de escritorio:** almacén cifrado `MEM3` (AES-256-GCM), app nativa Tauri v2, servidor de equipo autoalojado opcional (`certeza-server`) y puerta Git sin LLM (`certeza-puerta`).
+- **Proyectos técnicos y no técnicos:** repositorios de código, despachos, consultoría, operaciones o estudio.
 
 > Estado: **v1.0.0** de código abierto (MIT). CLI (`--lang es|en`) y aplicación de escritorio en español e inglés, más de 2.500 pruebas automatizadas y auditoría estática con Cloudflare `security-audit` y Google `mantis`.
+
+![Demo de abstención de certeza](../../docs/imagenes/abstencion-demo.gif)
+
+### Por qué certeza frente a Mem0, Zep/Graphiti y un `CLAUDE.md` suelto (2026)
+
+| | **certeza** | **Mem0** | **Zep / Graphiti** | **`CLAUDE.md` a pelo** |
+| --- | --- | --- | --- | --- |
+| **Stack** | 1 archivo Python stdlib + SQLite FTS5 | FastAPI + Postgres/pgvector + Neo4j | Servidor de grafos / nube | Archivo plano |
+| **Dependencias obligatorias** | **0** (extras opcionales ONNX/nube) | BD + vector + grafo | BD de grafos + LLM | 0 |
+| **Abstención si falta el dato** | **Nativa** (recibos verificables, 91,3 % no-engaño en Duro v2) | Top-k vectorial (siempre devuelve trozos) | Recuperación grafo/vector | Depende del contexto del LLM |
+| **Coste fijo de arranque** | **≤ 12 KB** (~3k tokens) + 130–170 tok/acierto | Llamadas API / extracción por consulta | Llamadas al grafo por consulta | Crece sin control |
+| **Editable por personas** | Markdown + JSONL (compatible con Obsidian) | Registros en BD | Nodos/aristas de grafo | Markdown |
+| **Privacidad / sin red** | `air-gapped` por código + `MEM3` E2EE | Autoalojado o nube | Autoalojado o nube | Solo local |
 
 ![Aplicación de escritorio certeza](../../docs/imagenes/app-oscuro.png)
 
@@ -179,3 +191,5 @@ Las preferencias personales (idioma, rutas locales, herramientas) van en `~/.cer
 ## Contribuir y seguridad
 
 Consulta [CONTRIBUTING.md](../../CONTRIBUTING.md) y [SECURITY.md](../../SECURITY.md). Publicado bajo la [licencia MIT](../../LICENSE).
+
+> **Equipos, despachos regulados y entornos air-gapped:** el uso individual local es 100 % gratuito bajo MIT y sin topes. Si despliegas `certeza` en un equipo (`certeza-server`, permisos, cuarentena, cumplimiento AEPD o equipos sin red), abre un issue con la etiqueta `team` para priorizar lo que necesites.
