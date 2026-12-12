@@ -85,7 +85,10 @@ Once published to PyPI, the MCP server also runs without a clone: `uvx --from ce
 | `memoria/lecciones.md` | Corrections from the user, one dated line each. | 3 KB |
 | `memoria/decisiones.jsonl` | Decisions and what was discarded. Append-only; `supersede` replaces the current one. | none |
 | `memoria/notas/*.md` | Facts worth keeping, each with `confirmada:` (date) and `fuente:` (source). | none |
+| Extra folders (`extra_dirs`) | Your own project folders (e.g. `procesos/`, `docs/`) indexed by `ask` and synced to the encrypted cloud via `.mem-config.json`. | none |
 | `AGENTS.md` + state + lessons | What the agent loads at boot. | 12 KB total |
+
+> Limits are `lint` warnings (configurable in `.mem-config.json`) to keep agent startup lightweight; `certeza` never truncates your files. The rebuildable local SQLite index and logs live in `memoria/.mem/` (git-ignored).
 
 Search is local: SQLite FTS5 with BM25, light singular/plural and written-number matching, generic language synonyms plus per-project synonyms, and decision chains so a replaced decision never wins over the current one. An optional semantic layer (`certeza.py instalar-semantico`) adds an ONNX embedder and reranker (`snowflake-arctic-embed-m-v2.0` and `gte-multilingual-reranker-base`, both Apache-2.0), run one text at a time, without a server. Long sections are split into overlapping ~450-character chunks, each carrying its title, description and section, so nothing past the first paragraph is lost. Lexical and semantic candidates go into one pool of ~15, the reranker sees only the best chunk of each, orders them, and the same threshold decides for all of them whether to answer or abstain. Exact identifiers (ids, codes, plates, versions) skip the models. When the note may use other words than the question, `ask "<question>" --alt "<other wording>"` (repeatable) tries the rewordings only if the original abstains; a rewording's answer counts only if its document passes the same threshold with the average score of all wordings, the original included, so one lucky try cannot slip a wrong answer through.
 

@@ -85,7 +85,10 @@ Cuando se publique en PyPI, el servidor MCP también arranca sin clonar: `uvx --
 | `memoria/lecciones.md` | Correcciones del usuario, cada una en una línea con fecha. | 3 KB |
 | `memoria/decisiones.jsonl` | Decisiones y lo que se descartó. Solo se añaden entradas; `supersede` sustituye la vigente. | sin límite |
 | `memoria/notas/*.md` | Datos que merece la pena conservar, cada uno con `confirmada:` (fecha) y `fuente:` (origen). | sin límite |
+| Carpetas propias (`extra_dirs`) | Carpetas de tu proyecto (p. ej. `procesos/`, `docs/`) indexadas por `ask` y sincronizadas en la nube vía `.mem-config.json`. | sin límite |
 | `AGENTS.md` + estado + lecciones | Lo que carga el agente al arrancar. | 12 KB en total |
+
+> Los límites son avisos de `lint` (configurables en `.mem-config.json`) para mantener ligero el arranque del agente; `certeza` nunca trunca tus archivos. El índice SQLite local reconstruible y los registros viven en `memoria/.mem/` (fuera de Git).
 
 La búsqueda es local: SQLite FTS5 con BM25, singular/plural y números escritos con letra, sinónimos genéricos del idioma más sinónimos propios de cada proyecto, y cadenas de decisiones para que una decisión sustituida nunca gane a la vigente. Una capa semántica opcional (`certeza.py instalar-semantico`) añade un modelo de embeddings y un reranker en ONNX (`snowflake-arctic-embed-m-v2.0` y `gte-multilingual-reranker-base`, ambos con licencia Apache-2.0), que procesan un texto cada vez y sin servidor. Las secciones largas se parten en trozos de unos 450 caracteres que se solapan, cada uno con su título, descripción y sección, así que no se pierde nada más allá del primer párrafo. Los candidatos léxicos y semánticos entran en un solo grupo de unos 15; el reranker ve solo el mejor trozo de cada uno, los ordena, y el mismo umbral decide para todos si se responde o se abstiene. Los identificadores exactos (ids, códigos, matrículas, versiones) no cargan los modelos.
 
