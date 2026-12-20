@@ -1,5 +1,7 @@
 # ARCHIVO GENERADO AUTOMATICAMENTE desde motor/ por ensamblar_mem.py — NO EDITAR A MANO.
 # Edita los modulos en motor/ y ejecuta: python ensamblar_mem.py
+_MEM_SRC = r'''# ARCHIVO GENERADO AUTOMATICAMENTE desde motor/ por ensamblar_mem.py — NO EDITAR A MANO.
+# Edita los modulos en motor/ y ejecuta: python ensamblar_mem.py
 """Motor de memoria de certeza (local, sin dependencias obligatorias).
 
 Se copia tal cual en cada proyecto (`memoria/mem.py`), por eso es un unico archivo.
@@ -18,31 +20,94 @@ Piezas:
 """
 from __future__ import annotations
 
-import argparse
 import collections
-import copy
-import csv
-import hashlib
-import io
 import json
 import math
 import os
 import re
-import secrets
 import sqlite3
-import subprocess
 import sys
-import tempfile
-import threading
 import time
-import unicodedata
-import urllib.parse
 from pathlib import Path, PurePosixPath
+
+_LAZY_STDLIB = frozenset({
+    "argparse", "copy", "csv", "hashlib", "io", "secrets", "subprocess", "tempfile", "threading", "unicodedata",
+    "urllib",
+})
+
+
+def __getattr__(name: str):
+    if name in _LAZY_STDLIB:
+        mod = __import__(name)
+        globals()[name] = mod
+        return mod
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+class _LRE:
+    """Regex compilada bajo demanda: evita compilar decenas de patrones no usados al importar."""
+    __slots__ = ("_pat", "_flags", "_rx")
+
+    def __init__(self, pattern: str, flags: int = 0):
+        self._pat = pattern
+        self._flags = flags
+        self._rx = None
+
+    def _get(self):
+        rx = self._rx
+        if rx is None:
+            rx = re.compile(self._pat, self._flags)
+            self._rx = rx
+        return rx
+
+    def search(self, *a, **k):
+        return self._get().search(*a, **k)
+
+    def match(self, *a, **k):
+        return self._get().match(*a, **k)
+
+    def fullmatch(self, *a, **k):
+        return self._get().fullmatch(*a, **k)
+
+    def findall(self, *a, **k):
+        return self._get().findall(*a, **k)
+
+    def finditer(self, *a, **k):
+        return self._get().finditer(*a, **k)
+
+    def sub(self, *a, **k):
+        return self._get().sub(*a, **k)
+
+    def subn(self, *a, **k):
+        return self._get().subn(*a, **k)
+
+    def split(self, *a, **k):
+        return self._get().split(*a, **k)
+
+    @property
+    def pattern(self) -> str:
+        return self._pat
+
+    @property
+    def flags(self) -> int:
+        return self._get().flags
+
+    @property
+    def groups(self) -> int:
+        return self._get().groups
+
+    @property
+    def groupindex(self):
+        return self._get().groupindex
+
+
+def _lre(pattern: str, flags: int = 0) -> _LRE:
+    return _LRE(pattern, flags)
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
-MOTOR_VERSION = "1.0.0"  # fuente unica: pyproject.toml (sincronizado por ensamblar_mem.py)
+MOTOR_VERSION = "1.1.0"  # fuente unica: pyproject.toml (sincronizado por ensamblar_mem.py)
 KB = 1024
 BOOT_TARGET_KB = 12
 LIMITES = {
@@ -102,12 +167,23 @@ ZONA_GRIS_AVISO = "[ZONA GRIS — verifica si alguno responde exactamente; si no
 GRIS_ENTIDAD = True
 # Pares del reranker en paralelo: sesion de 1 hilo y hasta onnx_hilos() pares a la vez (mismas notas que en serie).
 RERANK_PARALELO = True
+# Textos del embedder en paralelo: sesion de 1 hilo + pool LPT en lotes (0.0 diff exacto y concurrencia real).
+EMBED_PARALELO = True
 # Ola 3 y Ola 4 (docs/ola3-4-optimizador.md): cada pieza tras su interruptor. Las que no pasaron la ablacion
 # (0 aciertos perdidos y 0 erroneas nuevas en dev, retirada, estres y calibracion) quedan en False.
 UNIDAD_ON = True  # 2: "cuantos/cuantas <nombre>" exige un numero junto a ese nombre o su unidad
+UNIDAD_V2_ON = True  # Ola 5: excluye unidades de tiempo (conversiones) y compara idioma del pasaje, no del corpus
 PERSONA_ON = True  # 2: "quien/who" exige un nombre propio que no este en la consulta, o una organizacion o cargo
+PERSONA_V2_ON = True  # Ola 5: "que <empresa/constructora/firma/proveedor...>" tambien pide nombre propio u org
 IMPORTE_V2_ON = True  # 2: "cuanto" o "que/cual es" + sueldo, salario, cuota u honorarios piden un importe
+IMPORTE_V3_ON = True  # Ola 5: verbos de coste/pago en pasado ("cuanto se pago/costo/encarecio") piden importe
 PREMISA_V2_ON = True  # 3: premisa antes que tipo; "sin" no niega; "se retira" y "aplazado" desmienten
+PREMISA_V3_ON = True  # Ola 5: "no tiene"/"prohibido" desmienten; pregunta con premisa negativa refutada por afirmacion
+CONSENSO_PARAFRASIS_ON = True  # Ola 5: consenso bi-encoder + cross-encoder en parafrasis/bilingue sin solape lexico
+DEC_PORQUE_ON = True  # Ola 5: en preguntas causales ("por que") incluye la linea "Por que:" de la decision
+DEC_SIN_SUSTITUIDO_ON = True  # Ola 5: omite clausula "Sustituye a la decision anterior: ..." salvo pregunta historica
+IDENT_ESPACIO_ON = True  # Ola 5: codigos alfanumericos con espacios y minusculas ("exp 1062", "albu 551028 3")
+PERIODO_TARIFA_ON = True  # Ola 5: exige coherencia de periodo en tarifas ("al ano" vs "al mes") y proximo vs ultimo
 FUENTE_ON = True  # 4: "segun X" ordena primero la fuente X entre los aceptados
 VIGENTE_CADUCA_ON = True  # 5: estado con nota >= medio delante de una nota caducada que encabeza
 FIRME_DOBLE_ON = True  # 6: FIRME solo con nota alta, o atajo + tipo + nota >= medio
@@ -129,6 +205,12 @@ HERMANAS_EVIDENCIA_ON = False  # 13: descartada: 0 aciertos y -1 en retirada
 RERANK_DOS_TANDAS_ON = False  # 15: descartada: mismas respuestas y -2 % de mediana, dentro del ruido
 RERANK_TANDA1 = 6
 RERANK_PARADA_MARGEN = 1.0
+RERANK_MAX_LEN = 160  # truncado del cross-encoder (128 perdio techo y aciertos en dev/dev2)
+RERANK_PODA_ON = True  # poda en 2 fases con anclas de cola (conserva mediana y salta cola cuando ya decide)
+RERANK_PODA_TOP = 4  # candidatos prioritarios puntuados en fase 1 (+ 2 anclas de cola = 6 pares max en fase 1)
+RERANK_SALTO_ON = True  # salto seguro del cross-encoder cuando lexico valido + denso alto/separado ya deciden
+SEM_VEC_Q8_ON = True  # almacena vectores en int8 simetrico + escala float32 (774 B vs 1.536 B f16, retrocompatible)
+ID_ESTRICTO_POOL_ON = True  # acota el pool del reranker a candidatos con el codigo estricto cuando hay >= 3 secciones
 RERANK_SIN_DESC_ON = False  # 16: descartada: -5 aciertos en dev y -2 en benchmark
 ORT_MEMORIA_ON = False  # 17: descartada: RAM igual (-1 MB) y +15 % de mediana
 CONVERSACION_CONTEXTO_ON = False  # 18: descartada: -13 aciertos en dev+dev2 y LoCoMo turno@1 41 -> 31 %
@@ -157,7 +239,7 @@ _WIN_RESERVED = frozenset({
 })
 OVERTURNED_STATUSES = frozenset({"overturned", "superseded", "anulada", "superada"})
 
-SECRETOS = re.compile(
+SECRETOS = _lre(
     r"((?<![A-Za-z0-9_-])sk-(?:ant-)?[A-Za-z0-9_-]{20,}|\bghp_[A-Za-z0-9]{30,}|\bgithub_pat_[A-Za-z0-9_]{30,}"
     r"|\bAKIA[0-9A-Z]{16}\b|\bxox[bp]-[A-Za-z0-9-]{20,}|\bAIza[0-9A-Za-z_-]{35}|-----BEGIN [A-Z ]*PRIVATE KEY"
     r"|\bBearer\s+[A-Za-z0-9._~+/-]{24,}|\bsk_live_[A-Za-z0-9]{16,}|\bglpat-[A-Za-z0-9_-]{20,}"
@@ -165,23 +247,23 @@ SECRETOS = re.compile(
 )
 # Credencial etiquetada, tambien como campo JSON entrecomillado ("api_key": "...") y con prefijo de variable de
 # entorno (OPENAI_API_KEY=, DB_PASSWORD=): basta con que no la preceda una letra; `\b` no veia tras "_".
-ASIGNACION = re.compile(
+ASIGNACION = _lre(
     r"(?i)(?<![A-Za-z])(password|passwd|contrase(?:ña|na)|api[_ -]?key|access[_ -]?key|client[_ -]?secret|private[_ -]?key"
     r"|auth[_ -]?token|secret|token)['\"]?\s*[:=]\s*['\"]?([^\s'\"`,;)]{12,})"
 )
-TIEMPO_RELATIVO = re.compile(
+TIEMPO_RELATIVO = _lre(
     r"(?i)\b(hoy|anteayer|ayer|pasado mañana|mañana|esta semana|este mes|ahora mismo|today|yesterday|tomorrow)\b"
 )
 # Usos que no caducan: "la fecha de hoy", "a día de hoy", y "mañana" como parte del día
 # ("cada mañana", "por la mañana", "la mañana siguiente", "turno de mañana", "mañana/tarde").
 # "Esta mañana" sí es relativa. Tampoco cuenta si lleva la fecha al lado ("mañana (2026-12-09)")
 # o si va dentro de una cita entre comillas latinas («Gestionamos para mañana»).
-_REL_NOMINAL_ANTES = re.compile(r"(?i)\b(?:fecha|d[ií]a|jornada)\s+de\s+$")
-_MANANA_NOMBRE_ANTES = re.compile(
+_REL_NOMINAL_ANTES = _lre(r"(?i)\b(?:fecha|d[ií]a|jornada)\s+de\s+$")
+_MANANA_NOMBRE_ANTES = _lre(
     r"(?i)(?:\b(?:el|la|una|cada|toda|media|buena|otra|esa|aquella|misma|primera|cualquier)\s+"
     r"|\b(?:horario|turno)\s+de\s+|\btarde\s*(?:/|\b[yo]\b)\s*)$")
-_MANANA_NOMBRE_DESPUES = re.compile(r"(?i)\s+(?:siguiente|anterior)\b|\s*(?:/|\b[yo]\b)\s*(?:de\s+)?tarde\b")
-_FECHA_AL_LADO = re.compile(r"\W{0,3}(?:\d{4}-\d{2}-\d{2}|\d{1,2}/\d{1,2}\b)")
+_MANANA_NOMBRE_DESPUES = _lre(r"(?i)\s+(?:siguiente|anterior)\b|\s*(?:/|\b[yo]\b)\s*(?:de\s+)?tarde\b")
+_FECHA_AL_LADO = _lre(r"\W{0,3}(?:\d{4}-\d{2}-\d{2}|\d{1,2}/\d{1,2}\b)")
 
 
 def relative_time_hits(text: str) -> list[str]:
@@ -200,9 +282,9 @@ def relative_time_hits(text: str) -> list[str]:
             continue
         hits.append(m.group(0))
     return hits
-DEC_REF_RE = re.compile(r"\bdec-[0-9a-f]{6,16}\b")
-QUERY_TOKEN_RE = re.compile(r"\w{2,}|\b\d\b")
-WORD_RE = re.compile(r"\w+")
+DEC_REF_RE = _lre(r"\bdec-[0-9a-f]{6,16}\b")
+QUERY_TOKEN_RE = _lre(r"\w{2,}|\b\d\b")
+WORD_RE = _lre(r"\w+")
 
 # Pesos BM25 en el orden de columnas de docs_fts: id (UNINDEXED), title, description, section, body.
 BM25_WEIGHTS = (0.0, 10.0, 5.0, 2.5, 1.0)
@@ -255,8 +337,8 @@ ORDINALES = {"primero": 1, "primera": 1, "primer": 1, "segundo": 2, "segunda": 2
              "tercer": 3, "cuarto": 4, "cuarta": 4, "quinto": 5, "quinta": 5, "sexto": 6, "sexta": 6,
              "septimo": 7, "septima": 7, "octavo": 8, "octava": 8, "noveno": 9, "novena": 9, "decimo": 10,
              "decima": 10}
-_ORDINAL_CIFRA_RE = re.compile(r"(\d{1,2})[ºª]")
-_MILES_RE = re.compile(r"\d{1,3}(?:\.\d{3})+")
+_ORDINAL_CIFRA_RE = _lre(r"(\d{1,2})[ºª]")
+_MILES_RE = _lre(r"\d{1,3}(?:\.\d{3})+")
 # Meses (espanol e ingles) con sus abreviaturas. Fuera quedan las ambiguas: "mar" y "set" son palabras
 # corrientes, "may" y "march" tambien en ingles, y "dec" es el prefijo de los ids de decision.
 MESES = (("enero", "ene", "january", "jan"), ("febrero", "feb", "february"), ("marzo",), ("abril", "abr", "april", "apr"),
@@ -267,7 +349,7 @@ MES_NUM = {forma: i for i, grupo in enumerate(MESES, 1) for forma in grupo}
 DIAS_SEMANA = (("lunes", "monday"), ("martes", "tuesday"), ("miercoles", "wednesday"), ("jueves", "thursday"),
                ("viernes", "friday"), ("sabado", "saturday"), ("domingo", "sunday"))
 DIA_NUM = {forma: i for i, grupo in enumerate(DIAS_SEMANA) for forma in grupo}
-_VERSION_TOK_RE = re.compile(r"v?\d{1,3}(?:\.\d{1,3})+")
+_VERSION_TOK_RE = _lre(r"v?\d{1,3}(?:\.\d{1,3})+")
 
 
 def word_variants(tok: str) -> list[str]:
@@ -291,16 +373,16 @@ def word_variants(tok: str) -> list[str]:
     elif f in ORDINALES:
         n = ORDINALES[f]
         out += [f"{n}º", f"{n}ª"]
-    elif _ORDINAL_CIFRA_RE.fullmatch(f):
+    elif ("º" in f or "ª" in f) and _ORDINAL_CIFRA_RE.fullmatch(f):
         n = int(_ORDINAL_CIFRA_RE.fullmatch(f).group(1))
         out += sorted({w for w, k in ORDINALES.items() if k == n})
     elif f in MES_NUM:
         out += [m for m in MESES[MES_NUM[f] - 1] if m != f]
     elif f in DIA_NUM:
         out += [d for d in DIAS_SEMANA[DIA_NUM[f]] if d != f]
-    elif _MILES_RE.fullmatch(f) and not f.startswith("0"):
+    elif "." in f and _MILES_RE.fullmatch(f) and not f.startswith("0"):
         out.append(f.replace(".", ""))  # 1.500 -> 1500
-    elif _VERSION_TOK_RE.fullmatch(f):
+    elif "." in f and _VERSION_TOK_RE.fullmatch(f):
         v = f.lstrip("v")
         out.append(v if f.startswith("v") else "v" + v)
         if v.endswith(".0") and v.count(".") >= 2:
@@ -335,12 +417,34 @@ _AL_ARRANCAR: list = []
 # =====================================================================
 # UTILIDADES BASICAS
 # =====================================================================
+_STRIP_LATIN1 = str.maketrans(
+    "ÀÁÂÃÄÅÇÈÉÊËÌÍÎÏÑÒÓÔÕÖÙÚÛÜÝàáâãäåçèéêëìíîïñòóôõöùúûüýÿ",
+    "AAAAAACEEEEIIIINOOOOOUUUUYaaaaaaceeeeiiiinooooouuuuyy",
+)
+_NO_LATIN1_RE = _lre(r"[^\x00-\xff\u2013\u2014\u2018\u2019\u201c\u201d\u2026\u203a\u20ac]")
+
+
 def strip_accents(text: str) -> str:
+    if not text or text.isascii():
+        return text
+    if not _NO_LATIN1_RE.search(text):
+        return text.translate(_STRIP_LATIN1)
+    import unicodedata
+
     return "".join(c for c in unicodedata.normalize("NFD", text) if unicodedata.category(c) != "Mn")
 
 
 def fold(text: str) -> str:
-    return strip_accents((text or "").lower())
+    if not text:
+        return ""
+    low = text.lower()
+    if low.isascii():
+        return low
+    if not _NO_LATIN1_RE.search(low):
+        return low.translate(_STRIP_LATIN1)
+    import unicodedata
+
+    return "".join(c for c in unicodedata.normalize("NFD", low) if unicodedata.category(c) != "Mn")
 
 
 def word_set(text: str) -> set[str]:
@@ -387,6 +491,8 @@ def read_text_strict(path: Path) -> tuple[str, bool]:
 
 
 def sha256_bytes(data: bytes) -> str:
+    import hashlib
+
     return hashlib.sha256(data).hexdigest()
 
 
@@ -401,16 +507,19 @@ def _replace_retry(src: str | Path, dst: str | Path, tries: int = 40) -> None:
             time.sleep(0.05)
 
 
-def write_atomic(path: Path, data: str | bytes) -> None:
+def write_atomic(path: Path, data: str | bytes, sync: bool = True) -> None:
     """Escribe en un temporal de la misma carpeta y lo sustituye de golpe."""
+    import tempfile
+
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = data.encode("utf-8") if isinstance(data, str) else data
     fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp")
     try:
         with os.fdopen(fd, "wb") as fh:
             fh.write(payload)
-            fh.flush()
-            os.fsync(fh.fileno())
+            if sync:
+                fh.flush()
+                os.fsync(fh.fileno())
         _replace_retry(tmp, path)
     except BaseException:
         try:
@@ -573,12 +682,102 @@ def exe_sin_cwd(nombre: str) -> str | None:
     return hallado
 
 
+def _git_dir_path(repo: Path) -> Path | None:
+    dot = repo / ".git"
+    if dot.is_dir():
+        return dot
+    if dot.is_file():
+        try:
+            raw = dot.read_text(encoding="utf-8", errors="ignore").strip()
+            if raw.lower().startswith("gitdir:"):
+                gd = Path(raw[7:].strip())
+                return gd if gd.is_absolute() else (repo / gd).resolve()
+        except OSError:
+            pass
+    return None
+
+
+def _git_head_sha(repo: Path) -> str:
+    """Lee el SHA de HEAD directamente desde .git/ sin lanzar subproceso git (~0,05 ms)."""
+    gdir = _git_dir_path(repo)
+    if gdir is None:
+        return ""
+    try:
+        head = (gdir / "HEAD").read_text(encoding="utf-8", errors="ignore").strip()
+    except OSError:
+        return ""
+    if head.startswith("ref:"):
+        ref = head[4:].strip()
+        bases = [gdir]
+        cdir_f = gdir / "commondir"
+        if cdir_f.is_file():
+            try:
+                cd = Path(cdir_f.read_text(encoding="utf-8", errors="ignore").strip())
+                bases.append(cd if cd.is_absolute() else (gdir / cd).resolve())
+            except OSError:
+                pass
+        for base in bases:
+            rf = base / ref
+            if rf.is_file():
+                try:
+                    val = rf.read_text(encoding="utf-8", errors="ignore").strip()
+                    if len(val) == 40:
+                        return val.lower()
+                except OSError:
+                    pass
+            pf = base / "packed-refs"
+            if pf.is_file():
+                try:
+                    suf = " " + ref
+                    for ln in pf.read_text(encoding="utf-8", errors="ignore").splitlines():
+                        if ln and not ln.startswith(("#", "^")) and ln.endswith(suf):
+                            sha = ln.split(" ", 1)[0].strip()
+                            if len(sha) == 40:
+                                return sha.lower()
+                except OSError:
+                    pass
+        return ""
+    return head.lower() if len(head) == 40 else ""
+
+
+def _git_reflog_head_ts(repo: Path) -> tuple[str, int] | None:
+    """Lee (sha_actual, unix_ts) de la ultima linea de .git/logs/HEAD sin lanzar git (~0,05 ms)."""
+    gdir = _git_dir_path(repo)
+    if gdir is None:
+        return None
+    log_p = gdir / "logs" / "HEAD"
+    if not log_p.is_file():
+        return None
+    try:
+        with open(log_p, "rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            sz = fh.tell()
+            if sz <= 0:
+                return None
+            fh.seek(max(0, sz - 4096))
+            chunk = fh.read().decode("utf-8", errors="ignore")
+    except OSError:
+        return None
+    lines = [ln for ln in chunk.splitlines() if ln.strip()]
+    if not lines:
+        return None
+    parts = lines[-1].split("\t", 1)[0].split()
+    if len(parts) < 5 or len(parts[1]) != 40:
+        return None
+    try:
+        return parts[1].lower(), int(parts[-2])
+    except ValueError:
+        return None
+
+
 def git_cmd(repo: Path, *args: str) -> str:
     if not (repo / ".git").exists():
         return ""
     git = exe_sin_cwd("git")
     if git is None:
         return ""
+    import subprocess
+
     try:
         r = subprocess.run([git, "-C", str(repo), *args], capture_output=True, text=True, encoding="utf-8",
                            errors="replace", timeout=5)
@@ -588,6 +787,8 @@ def git_cmd(repo: Path, *args: str) -> str:
 
 
 def make_id(prefix: str, seed: str, length: int = ID_HEX) -> str:
+    import hashlib
+
     return f"{prefix}-{hashlib.sha256(seed.encode('utf-8')).hexdigest()[:length]}"
 
 
@@ -749,7 +950,7 @@ class DatosInvalidos(DecisionError):
 
 # Un id de decision llega de archivos compartidos (nube, Git, OAMF, servidor) y acaba en nombres de archivo y en
 # comandos: nunca separadores de ruta, `..`, `:`, caracteres reservados de Windows ni de control.
-_ID_DECISION_PELIGROSO = re.compile(r'[/\\:<>"|?*\x00-\x1f\x7f-\x9f\u2028\u2029]|\.\.')
+_ID_DECISION_PELIGROSO = _lre(r'[/\\:<>"|?*\x00-\x1f\x7f-\x9f\u2028\u2029]|\.\.')
 ID_DECISION_MAX = 200
 
 
@@ -760,6 +961,8 @@ def id_decision_seguro(rid) -> bool:
 
 
 def huella_decision(title: str, decision: str, why: str, discarded: str = "", supersedes: str = "") -> str:
+    import hashlib
+
     campos = [re.sub(r"\s+", " ", x or "").strip() for x in (title, decision, why, discarded, supersedes)]
     return hashlib.sha256(json.dumps(campos, ensure_ascii=False).encode("utf-8")).hexdigest()[:32]
 
@@ -910,6 +1113,8 @@ def construir_decision(raw: list[dict], bad: list, title: str, decision: str, di
             raise DecisionError(f"La decision {old['id']} ya no esta vigente{hint}. Sustituye la vigente.")
         old_id = old["id"]
     taken = {r["id"] for r in records}
+    import secrets
+
     if semilla:
         new_id = make_id("dec", f"{semilla}|{title.strip()}|{decision.strip()}")
     else:
@@ -977,7 +1182,12 @@ def add_decision(
     cfg = load_config(root)
     procedencia = procedencia_normalizar(procedencia)
     confianza = procedencia_confianza_entrada(cfg, procedencia, confianza)
-    head = git_cmd(get_code_repo(root, cfg), "rev-parse", "--short", "HEAD") if git else ""
+    if git:
+        _code_repo = get_code_repo(root, cfg)
+        _sha = _git_head_sha(_code_repo)
+        head = _sha[:7] if _sha else git_cmd(_code_repo, "rev-parse", "--short", "HEAD")
+    else:
+        head = ""
     date_iso = fecha.strip() or time.strftime("%Y-%m-%d")
     with lock_for(root, "datos", timeout=lock_timeout):
         raw, bad = read_decisions_raw(root)
@@ -986,13 +1196,15 @@ def add_decision(
         if rec.get("reutilizada"):
             return rec
         _append_jsonl_atomic(decisions_path(root), [jsonl_line(rec)])
+        raw.append(rec)
+        res_recs, _ = resolve_decisions(raw)
         if clave:
             try:
-                write_decisions_index(root)
+                write_decisions_index(root, records=res_recs)
             except OSError:
                 rec = dict(rec, indice_pendiente=True)
         else:
-            write_decisions_index(root)
+            write_decisions_index(root, records=res_recs)
     if reindex:
         build_index(root)
     return rec
@@ -1182,7 +1394,7 @@ def write_decisions_index(root: Path, records: list[dict] | None = None) -> None
             continue
         dec_short = (r.get("decision") or "").replace("\n", " ").strip()[:100]
         lines.append(f"- `{r['id']}` | {r.get('date', '')} | {r.get('title', '')} — {dec_short}")
-    write_atomic(root / "memoria" / "decisiones-indice.md", "\n".join(lines) + "\n")
+    write_atomic(root / "memoria" / "decisiones-indice.md", "\n".join(lines) + "\n", sync=False)
 
 
 # =====================================================================
@@ -1224,6 +1436,40 @@ def connect(db_path: Path) -> sqlite3.Connection:
         conn.execute("PRAGMA busy_timeout=15000")
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA synchronous=NORMAL")
+        conn.execute("PRAGMA cache_size=-512")
+    except BaseException:
+        conn.close()
+        raise
+    return conn
+
+
+def _sqlite_ro_uri(db_path: Path, immutable: bool = False) -> str:
+    """Construye URI file:/// para SQLite sin importar urllib.parse ni hacer resolve() salvo caracteres especiales."""
+    s = str(db_path)
+    if "%" in s or "?" in s or "#" in s or not os.path.isabs(s):
+        base = db_path.resolve().as_uri()
+    else:
+        s_fwd = s.replace("\\", "/")
+        base = f"file:///{s_fwd}" if not s_fwd.startswith("/") else f"file://{s_fwd}"
+    return base + ("?mode=ro&immutable=1" if immutable else "?mode=ro")
+
+
+def connect_ro(db_path: Path) -> sqlite3.Connection:
+    """Abre index.sqlite en modo estrictamente solo lectura (sin WAL ni escrituras ni candados).
+    Si no existe -wal con datos pendientes, usa immutable=1 (evita crear/limpiar -shm en disco)."""
+    wal_p = Path(str(db_path) + "-wal")
+    use_imm = False
+    try:
+        use_imm = not wal_p.exists() or wal_p.stat().st_size == 0
+    except OSError:
+        use_imm = False
+    uri = _sqlite_ro_uri(db_path, immutable=use_imm)
+    conn = sqlite3.connect(uri, uri=True, timeout=15, isolation_level=None)
+    try:
+        if not use_imm:
+            conn.execute("PRAGMA busy_timeout=15000")
+            conn.execute("PRAGMA query_only=ON")
+        conn.execute("PRAGMA cache_size=-512")
     except BaseException:
         conn.close()
         raise
@@ -1246,10 +1492,10 @@ _SCHEMA = [
     "CREATE TABLE doc_paths (path TEXT NOT NULL, id TEXT NOT NULL)",
     "CREATE INDEX doc_paths_path ON doc_paths(path)",
 ]
-# Un vector por trozo (ord 0, 1, ...) de cada seccion, en float16: la mitad de espacio que float32.
+# Un vector por trozo (ord 0, 1, ...) de cada seccion (WITHOUT ROWID elimina indice secundario duplicado).
 _VEC_SCHEMA = [
     "CREATE TABLE docs_vec (id TEXT NOT NULL, ord INTEGER NOT NULL, text_hash TEXT NOT NULL, vec BLOB NOT NULL, "
-    "PRIMARY KEY (id, ord))",
+    "PRIMARY KEY (id, ord)) WITHOUT ROWID",
 ]
 _SCHEMA += _VEC_SCHEMA
 _LINKS_SCHEMA = [
@@ -1332,12 +1578,15 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
             _migrar_indice_v6(conn)
             conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
         elif version != SCHEMA_VERSION:
+            import secrets
+
             for t in _OLD_TABLES:
                 conn.execute(f"DROP TABLE IF EXISTS {t}")
             for stmt in _SCHEMA:
                 conn.execute(stmt)
             conn.execute("INSERT INTO meta VALUES ('generation', '0')")
             conn.execute("INSERT INTO meta VALUES ('db_id', ?)", (secrets.token_hex(16),))
+            conn.execute("INSERT INTO meta VALUES ('fts_rowid_sync', '1')")
             conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
         conn.execute("COMMIT")
     except BaseException:
@@ -1400,9 +1649,9 @@ def parse_frontmatter(text: str) -> tuple[dict, str]:
 # Sintaxis de Obsidian (F11) en el texto legible de vectores y reranker: [[nota|Alias]] -> Alias,
 # [[nota#Seccion]] -> nota > Seccion y "> [!note] Titulo" -> "> Titulo". El indice lexico guarda el texto tal cual
 # (destino y alias se buscan los dos) y una nota sin esta sintaxis sale identica.
-_OBS_ALIAS_RE = re.compile(r"\[\[([^\[\]\n|]*?)\\?\|([^\[\]\n]+?)\]\]")
-_OBS_SECCION_RE = re.compile(r"\[\[([^\[\]\n|#]*)#\^?([^\[\]\n|#]+)\]\]")
-_OBS_CALLOUT_RE = re.compile(r"(?m)^([ \t]*(?:>[ \t]*)+)\[!([A-Za-z][\w-]*)\][+-]?[ \t]*(.*)$")
+_OBS_ALIAS_RE = _lre(r"\[\[([^\[\]\n|]*?)\\?\|([^\[\]\n]+?)\]\]")
+_OBS_SECCION_RE = _lre(r"\[\[([^\[\]\n|#]*)#\^?([^\[\]\n|#]+)\]\]")
+_OBS_CALLOUT_RE = _lre(r"(?m)^([ \t]*(?:>[ \t]*)+)\[!([A-Za-z][\w-]*)\][+-]?[ \t]*(.*)$")
 
 
 def obsidian_legible(text: str) -> str:
@@ -1504,7 +1753,7 @@ def chunk_body(text: str, size: int = SEM_CHUNK_CHARS, overlap: int = SEM_CHUNK_
 # el ultimo de la linea) se lee sin retroceso: tiempo lineal. Con `\s` y re.M era cubica: 3.000 saltos de linea, 139 s
 # (H7). En una sola linea acepta y captura lo mismo que aquella version salvo un valor vacio (solo blancos o
 # asteriscos tras los dos puntos), que ahora captura "" en vez de su ultimo blanco.
-_RESPONDE_A_RE = re.compile(r"^[^\S\n]*(?:[-*+][^\S\n]*)?(?:\*+[^\S\n]*)?(?:responde a|answers to)[^\S\n]*"
+_RESPONDE_A_RE = _lre(r"^[^\S\n]*(?:[-*+][^\S\n]*)?(?:\*+[^\S\n]*)?(?:responde a|answers to)[^\S\n]*"
                             r"(?:\*+[^\S\n]*)?:(?=[^\n])[^\S\n]*(?:\*+[^\S\n]*)?(\S(?:[^\S\n]*\S)*)?[^\S\n]*$",
                             re.I | re.M)
 RESPONDE_A_CHARS = 200
@@ -1538,6 +1787,8 @@ def chunk_texts(title: str, desc: str, sec: str, body: str) -> list[str]:
 
 
 def _sem_fields(kind: str, title: str, desc: str, sec: str, body: str) -> tuple[str, int]:
+    import hashlib
+
     material = "\x1f".join((SEM_CHUNK_VERSION, title or "", desc or "", sec or "", body or ""))
     if obsidian_legible(body or "") != (body or ""):
         material += "\x1fobsidian"  # su texto vectorial cambio con F11: vectores nuevos (el resto, la misma huella)
@@ -1549,50 +1800,120 @@ def _sem_fields(kind: str, title: str, desc: str, sec: str, body: str) -> tuple[
 OBSIDIAN_IGNORADAS = frozenset({".obsidian", ".trash"})
 
 
-def index_sources(root: Path, cfg: dict) -> tuple[list[tuple[str, Path, str]], list[str]]:
-    """Archivos que entran en el indice: (ruta relativa, ruta, tipo)."""
+def _index_sources_con_stats(root: Path, cfg: dict) -> tuple[list[tuple[str, Path, str, int, int]], list[str]]:
+    """Archivos que entran en el indice con (rel, path, kind, mtime_ns, size) en 1 solo recorrido os.scandir."""
     mem = root / "memoria"
-    out: list[tuple[str, Path, str]] = []
+    out: list[tuple[str, Path, str, int, int]] = []
     seen: set[str] = set()
 
-    def add(p: Path, kind: str) -> None:
-        rel = p.relative_to(root).as_posix()
-        if rel not in seen and p.is_file():
+    def add_stat(rel: str, p: Path, kind: str, mtime_ns: int, size: int) -> None:
+        if rel not in seen:
             seen.add(rel)
-            out.append((rel, p, kind))
+            out.append((rel, p, kind, mtime_ns, size))
+
+    def add_file(p: Path, rel: str, kind: str) -> None:
+        if rel in seen:
+            return
+        try:
+            st = p.stat()
+        except OSError:
+            return
+        if not os.path.isfile(p):
+            return
+        add_stat(rel, p, kind, st.st_mtime_ns, st.st_size)
 
     notas = mem / "notas"
-    if notas.is_dir():
-        for p in sorted(notas.glob("*.md")):
-            if p.name != "MEMORY.md":
-                add(p, "nota")
-    add(mem / "decisiones.jsonl", "decision")
-    add(mem / "lecciones.md", "leccion")
-    add(mem / "pendientes.md", "pendiente")
-    for p in sorted(mem.glob("estado*.md")):
-        add(p, "estado")
-    add(root / "AGENTS.md", "regla")  # reglas propias del proyecto (sin el bloque gestionado por certeza)
+    try:
+        with os.scandir(notas) as it:
+            entradas = [e for e in it if e.name.endswith(".md") and e.name != "MEMORY.md" and e.is_file()]
+        entradas.sort(key=lambda e: e.name)
+        for e in entradas:
+            try:
+                st = e.stat()
+                add_stat(f"memoria/notas/{e.name}", Path(e.path), "nota", st.st_mtime_ns, st.st_size)
+            except OSError:
+                pass
+    except OSError:
+        pass
+
+    # Un solo scandir sobre memoria/ para decisiones.jsonl, lecciones.md, pendientes.md y estado*.md.
+    mem_estados: list[tuple[str, Path, int, int]] = []
+    mem_fijos: dict[str, tuple[Path, int, int]] = {}
+    has_docs_dir = False
+    try:
+        with os.scandir(mem) as it:
+            for e in it:
+                nom = e.name
+                try:
+                    if nom == "documentos" and e.is_dir():
+                        has_docs_dir = True
+                    elif nom in ("decisiones.jsonl", "lecciones.md", "pendientes.md") and e.is_file():
+                        st = e.stat()
+                        mem_fijos[nom] = (Path(e.path), st.st_mtime_ns, st.st_size)
+                    elif nom.startswith("estado") and nom.endswith(".md") and e.is_file():
+                        st = e.stat()
+                        mem_estados.append((nom, Path(e.path), st.st_mtime_ns, st.st_size))
+                except OSError:
+                    pass
+    except OSError:
+        pass
+
+    for nom, kind in (("decisiones.jsonl", "decision"), ("lecciones.md", "leccion"), ("pendientes.md", "pendiente")):
+        if nom in mem_fijos:
+            p, mt, sz = mem_fijos[nom]
+            add_stat(f"memoria/{nom}", p, kind, mt, sz)
+    mem_estados.sort(key=lambda t: t[0])
+    for nom, p, mt, sz in mem_estados:
+        add_stat(f"memoria/{nom}", p, "estado", mt, sz)
+    add_file(root / "AGENTS.md", "AGENTS.md", "regla")  # reglas propias del proyecto (sin el bloque gestionado)
+
     extras, problems = resolve_extra_dirs(root, cfg)
-    doc_dirs = [("memoria/documentos", mem / "documentos")] if (mem / "documentos").is_dir() else []
+    doc_dirs = [("memoria/documentos", mem / "documentos")] if has_docs_dir else []
+    valid_sufs = DOC_TEXT_SUFFIXES | DOC_BIN_SUFFIXES
     for rel_dir, d in doc_dirs + extras:
-        for dirpath, dirnames, filenames in os.walk(d):
-            # .obsidian/ (ajustes de la boveda) y .trash/ (papelera de Obsidian) nunca se leen ni se tocan (F11).
-            dirnames[:] = sorted(x for x in dirnames if x not in EXCLUDED_PARTS and x not in OBSIDIAN_IGNORADAS)
-            for name in sorted(filenames):
-                suffix = Path(name).suffix.lower()
-                # "~$..." son los archivos de bloqueo que deja Office con el documento abierto.
-                if suffix not in DOC_TEXT_SUFFIXES | DOC_BIN_SUFFIXES or name.startswith("~$"):
-                    continue
-                p = Path(dirpath) / name
-                rel = f"{rel_dir}/{p.relative_to(d).as_posix()}"
-                if rel in seen or not p.is_file():
-                    continue
-                if suffix in DOC_BIN_SUFFIXES and p.stat().st_size > MAX_DOC_BIN_BYTES:
-                    problems.append(f"{rel} supera {MAX_DOC_BIN_BYTES // (1024 * 1024)} MB; no se indexa")
-                    continue
-                seen.add(rel)
-                out.append((rel, p, "doc"))
+        pila = [("", str(d))]
+        while pila:
+            sub_rel, cur = pila.pop()
+            try:
+                with os.scandir(cur) as it:
+                    ents = list(it)
+            except OSError:
+                continue
+            dirs_next: list[tuple[str, str]] = []
+            files_here: list[tuple[str, Path, str, int, int]] = []
+            for e in ents:
+                nom = e.name
+                try:
+                    if e.is_dir(follow_symlinks=False):
+                        if nom not in EXCLUDED_PARTS and nom not in OBSIDIAN_IGNORADAS:
+                            dirs_next.append((f"{sub_rel}/{nom}" if sub_rel else nom, e.path))
+                    elif e.is_file(follow_symlinks=False):
+                        if nom.startswith("~$"):
+                            continue
+                        dot = nom.rfind(".")
+                        suf = nom[dot:].lower() if dot > 0 else ""
+                        if suf not in valid_sufs:
+                            continue
+                        st = e.stat(follow_symlinks=False)
+                        rel = f"{rel_dir}/{sub_rel}/{nom}" if sub_rel else f"{rel_dir}/{nom}"
+                        if suf in DOC_BIN_SUFFIXES and st.st_size > MAX_DOC_BIN_BYTES:
+                            problems.append(f"{rel} supera {MAX_DOC_BIN_BYTES // (1024 * 1024)} MB; no se indexa")
+                            continue
+                        files_here.append((rel, Path(e.path), "doc", st.st_mtime_ns, st.st_size))
+                except OSError:
+                    pass
+            files_here.sort(key=lambda t: t[0])
+            for rel, p, kind, mt, sz in files_here:
+                add_stat(rel, p, kind, mt, sz)
+            dirs_next.sort(key=lambda t: t[0], reverse=True)
+            pila.extend(dirs_next)
     return out, problems
+
+
+def index_sources(root: Path, cfg: dict) -> tuple[list[tuple[str, Path, str]], list[str]]:
+    """Archivos que entran en el indice: (ruta relativa, ruta, tipo)."""
+    rows, problems = _index_sources_con_stats(root, cfg)
+    return [(rel, p, kind) for rel, p, kind, _, _ in rows], problems
 
 
 def _chunk_text(text: str, size: int = DOC_CHUNK_CHARS) -> list[str]:
@@ -1666,6 +1987,8 @@ def _csv_delimiter(text: str, suffix: str) -> str:
     best = max(counts, key=counts.get)
     if counts[best]:
         return best  # la cabecera manda: los CSV de Excel en Espana usan ";" y "," para decimales
+    import csv
+
     try:
         return csv.Sniffer().sniff(text[:4096], delimiters=";,\t").delimiter
     except csv.Error:
@@ -1675,12 +1998,16 @@ def _csv_delimiter(text: str, suffix: str) -> str:
 def _extract_doc_sections(p: Path, data: bytes) -> tuple[list[tuple[str, str]], str | None]:
     """Secciones (titulo, texto) de un documento .txt/.csv/.tsv/.pdf/.docx/.xlsx y un aviso opcional.
     Las librerias de PDF, Word y Excel son opcionales: si faltan, se avisa y se omite el archivo."""
+    import io
+
     suffix = p.suffix.lower()
     name = p.name
     if suffix == ".txt":
         text = decode_text(data).replace("\r\n", "\n").replace("\r", "\n")
         return _text_sections(text, p.stem), None
     if suffix in (".csv", ".tsv"):
+        import csv
+
         text = decode_text(data).replace("\r\n", "\n").replace("\r", "\n")
         rows = list(csv.reader(io.StringIO(text), delimiter=_csv_delimiter(text, suffix)))
         return _table_sections(rows, lambda a, b, unico: f"Filas {a}-{b}"), None
@@ -1770,6 +2097,8 @@ def _extract_doc_sections(p: Path, data: bytes) -> tuple[list[tuple[str, str]], 
 
 def _docx_parts(data: bytes) -> tuple[list[tuple[str, str]], list[list[list[str]]]]:
     """Parrafos (nombre de estilo, texto) y tablas de un .docx: python-docx si esta, si no la libreria estandar."""
+    import io
+
     try:
         import docx
     except ImportError:
@@ -1786,6 +2115,7 @@ _W_NS = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 
 def _docx_parts_stdlib(data: bytes) -> tuple[list[tuple[str, str]], list[list[list[str]]]]:
     """Lector de Word sin dependencias: zipfile + ElementTree sobre word/document.xml (y styles.xml)."""
+    import io
     import xml.etree.ElementTree as ET
     import zipfile
 
@@ -1866,7 +2196,7 @@ def _docs_for_sections(rel: str, sections: list[tuple[str, str]]) -> list[dict]:
 
 _KIND_PREFIX = {"nota": "not", "leccion": "lec", "pendiente": "pen", "estado": "est", "doc": "doc", "regla": "reg"}
 # Bloque que certeza.py inyecta igual en el AGENTS.md de todos los proyectos: no se indexa (ruido repetido).
-_MANAGED_BLOCK_RE = re.compile(r"<!-- certeza:seccion-memoria -->.*?<!-- /certeza:seccion-memoria -->\n?", re.S)
+_MANAGED_BLOCK_RE = _lre(r"<!-- certeza:seccion-memoria -->.*?<!-- /certeza:seccion-memoria -->\n?", re.S)
 
 
 def _docs_for_file(root: Path, rel: str, kind: str, raw: str, memory_desc: dict[str, str] | None = None) -> list[dict]:
@@ -1941,7 +2271,7 @@ def _docs_for_file(root: Path, rel: str, kind: str, raw: str, memory_desc: dict[
 
 
 _MEMORY_DESC_CACHE: dict = {}
-_MEMORY_LINE_RE = re.compile(r"^\s*[-*]\s*(?:\[[^\]\n]*\]\(\s*<?([^)\s>]+?\.md)>?\s*\)|`([^`\n]+?\.md)`)\s*[—–:-]+\s*(.+?)\s*$")
+_MEMORY_LINE_RE = _lre(r"^\s*[-*]\s*(?:\[[^\]\n]*\]\(\s*<?([^)\s>]+?\.md)>?\s*\)|`([^`\n]+?\.md)`)\s*[—–:-]+\s*(.+?)\s*$")
 
 
 def _memory_md_desc(root: Path) -> dict[str, str]:
@@ -1988,23 +2318,38 @@ def _norm_path(p: str) -> str:
     return p.replace("\\", "/").strip().lstrip("./").lower()
 
 
-def _delete_file_docs(conn: sqlite3.Connection, rel: str) -> None:
-    ids = [r[0] for r in conn.execute("SELECT id FROM docs WHERE file = ?", (rel,))]
-    for i in range(0, len(ids), 500):
-        chunk = ids[i:i + 500]
-        marks = ",".join("?" * len(chunk))
-        conn.execute(f"DELETE FROM docs_fts WHERE id IN ({marks})", chunk)
-        conn.execute(f"DELETE FROM doc_paths WHERE id IN ({marks})", chunk)
-        conn.execute(f"DELETE FROM doc_links WHERE src_id IN ({marks})", chunk)
+def _fts_rowid_sync_ok(conn: sqlite3.Connection) -> bool:
+    row = conn.execute("SELECT value FROM meta WHERE key = 'fts_rowid_sync'").fetchone()
+    return bool(row and row[0] == "1")
+
+
+def _delete_file_docs(conn: sqlite3.Connection, rel: str, *, fts_by_rowid: bool | None = None) -> list[str]:
+    rows = conn.execute("SELECT rowid, id FROM docs WHERE file = ?", (rel,)).fetchall()
+    if not rows:
+        return []
+    use_rowid = _fts_rowid_sync_ok(conn) if fts_by_rowid is None else fts_by_rowid
+    rids = [r[0] for r in rows]
+    ids = [r[1] for r in rows]
+    for i in range(0, len(rows), 500):
+        rchunk = rids[i:i + 500]
+        ichunk = ids[i:i + 500]
+        marks = ",".join("?" * len(ichunk))
+        if use_rowid:
+            conn.execute(f"DELETE FROM docs_fts WHERE rowid IN ({marks})", rchunk)
+        else:
+            conn.execute(f"DELETE FROM docs_fts WHERE id IN ({marks})", ichunk)
+        conn.execute(f"DELETE FROM doc_paths WHERE id IN ({marks})", ichunk)
+        conn.execute(f"DELETE FROM doc_links WHERE src_id IN ({marks})", ichunk)
     conn.execute("DELETE FROM docs WHERE file = ?", (rel,))
+    return ids
 
 
 # ---------------------------------------------------------------------
 # Red ligera de enlaces: [[wikilinks]], [texto](nota.md) y citas dec-/not-
 # ---------------------------------------------------------------------
-_WIKI_RE = re.compile(r"\[\[([^\[\]\n]+?)\]\]")
-_MDLINK_RE = re.compile(r"\[[^\]\n]*\]\(\s*<?([^)\s>]+)>?(?:\s+\"[^\"]*\")?\s*\)")
-_IDLINK_RE = re.compile(r"\b(?:dec|not)-[0-9a-f]{6,12}\b", re.I)
+_WIKI_RE = _lre(r"\[\[([^\[\]\n]+?)\]\]")
+_MDLINK_RE = _lre(r"\[[^\]\n]*\]\(\s*<?([^)\s>]+)>?(?:\s+\"[^\"]*\")?\s*\)")
+_IDLINK_RE = _lre(r"\b(?:dec|not)-[0-9a-f]{6,12}\b", re.I)
 
 
 def _link_key(text: str, path: bool = True) -> str:
@@ -2034,6 +2379,8 @@ def extract_doc_links(body: str, description: str = "") -> list[tuple[str, str]]
         # [[nota|Alias]], [[nota#Seccion]] y, dentro de tablas de Obsidian, [[nota\|Alias]]: el destino es "nota".
         add(_link_key(m.group(1).split("|", 1)[0].rstrip("\\").split("#", 1)[0]), "wiki")
     for m in _MDLINK_RE.finditer(text):
+        import urllib.parse
+
         dst = urllib.parse.unquote(m.group(1))
         if dst.startswith("#") or re.match(r"^[a-z][a-z0-9+.-]+:", dst, re.I):
             continue  # ancla pura o URL (http, https, mailto...)
@@ -2045,49 +2392,79 @@ def extract_doc_links(body: str, description: str = "") -> list[tuple[str, str]]
     return out
 
 
-def _insert_docs(conn: sqlite3.Connection, rel: str, kind: str, docs: list[dict]) -> int:
+def _insert_docs(conn: sqlite3.Connection, rel: str, kind: str, docs: list[dict], *,
+                 known_ids: set[str] | None = None, fts_by_rowid: bool = False,
+                 out_ids: set[str] | None = None) -> int:
     prefix = _KIND_PREFIX.get(kind, "doc")
     n = 0
+    fts_rows: list[tuple] = []
+    path_rows: list[tuple[str, str]] = []
+    link_rows: list[tuple[str, str, str]] = []
+    cur = conn.cursor()
     for ord_, d in enumerate(docs):
         doc_id = d["id"] or make_id(prefix, d["seed"])
-        clash = conn.execute("SELECT file FROM docs WHERE id = ?", (doc_id,)).fetchone()
-        if clash is not None:
+        if known_ids is not None:
+            clash = doc_id in known_ids
+        else:
+            clash = cur.execute("SELECT 1 FROM docs WHERE id = ?", (doc_id,)).fetchone() is not None
+        if clash:
             if kind == "decision":
                 continue  # id repetido en el jsonl: gana la primera aparicion resuelta
             base_seed = d["seed"] or doc_id
             doc_id = make_id(prefix, base_seed, 16)
             k = 2
-            while conn.execute("SELECT 1 FROM docs WHERE id = ?", (doc_id,)).fetchone():
+            while (doc_id in known_ids) if known_ids is not None else (
+                    cur.execute("SELECT 1 FROM docs WHERE id = ?", (doc_id,)).fetchone() is not None):
                 doc_id = make_id(prefix, f"{base_seed}|{k}", 16)
                 k += 1
+        if known_ids is not None:
+            known_ids.add(doc_id)
+        if out_ids is not None:
+            out_ids.add(doc_id)
         sem_hash, sem_ok = _sem_fields(kind, d["title"], d["description"], d["section"], d["body"])
         refs = d["referenced_paths"]
-        conn.execute(
+        cur.execute(
             "INSERT INTO docs VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (doc_id, kind, rel, ord_, d["title"], d["description"], d["section"], d["body"], d["status"],
-             d["superseded_by"] or "", d["verified_commit"], json.dumps(refs, ensure_ascii=False),
+             d["superseded_by"] or "", d["verified_commit"], json.dumps(refs, ensure_ascii=False) if refs else "[]",
              d["confirmada"], d["fuente"], sem_hash, sem_ok, d.get("confianza") or "verificada",
              d.get("canal") or "", d.get("capa") or ""),
         )
-        conn.execute("DELETE FROM docs_fts WHERE id = ?", (doc_id,))
-        conn.execute(
-            "INSERT INTO docs_fts (id, title, description, section, body) VALUES (?,?,?,?,?)",
-            (doc_id, d["title"].replace("-", " ") + (" " + d["fts_extra"] if d.get("fts_extra") else ""),
-             d["description"], d["fts_section"], d["body"]),
-        )
+        fts_title = d["title"].replace("-", " ") + (" " + d["fts_extra"] if d.get("fts_extra") else "")
+        if fts_by_rowid:
+            fts_rows.append((cur.lastrowid, doc_id, fts_title, d["description"], d["fts_section"], d["body"]))
+        else:
+            fts_rows.append((doc_id, fts_title, d["description"], d["fts_section"], d["body"]))
         for rp in refs:
             np_ = _norm_path(rp)
             if np_:
-                conn.execute("INSERT INTO doc_paths VALUES (?,?)", (np_, doc_id))
+                path_rows.append((np_, doc_id))
                 base = np_.rsplit("/", 1)[-1]
                 if base != np_:
-                    conn.execute("INSERT INTO doc_paths VALUES (?,?)", (base, doc_id))
+                    path_rows.append((base, doc_id))
         links = [(doc_id, t, k) for t, k in extract_doc_links(d["body"], d["description"])
                  if not (k == "id" and doc_id.startswith(t))]
-        links += [(doc_id, t, "sustituye") for t in d.get("sustituye") or [] if t]
+        if d.get("sustituye"):
+            links += [(doc_id, t, "sustituye") for t in d["sustituye"] if t]
         if links:
-            conn.executemany("INSERT INTO doc_links VALUES (?,?,?)", links)
+            link_rows.extend(links)
         n += 1
+    if fts_rows:
+        if fts_by_rowid:
+            cur.executemany(
+                "INSERT INTO docs_fts (rowid, id, title, description, section, body) VALUES (?,?,?,?,?,?)",
+                fts_rows,
+            )
+        else:
+            cur.executemany(
+                "INSERT INTO docs_fts (id, title, description, section, body) VALUES (?,?,?,?,?)",
+                fts_rows,
+            )
+    if path_rows:
+        cur.executemany("INSERT INTO doc_paths VALUES (?,?)", path_rows)
+    if link_rows:
+        cur.executemany("INSERT INTO doc_links VALUES (?,?,?)", link_rows)
+    cur.close()
     return n
 
 
@@ -2125,6 +2502,8 @@ def _db_ident(conn: sqlite3.Connection) -> tuple[str, int]:
     vals = dict(conn.execute("SELECT key, value FROM meta WHERE key IN ('db_id', 'generation')").fetchall())
     dbid = vals.get("db_id")
     if not dbid:
+        import secrets
+
         try:
             conn.execute("INSERT OR IGNORE INTO meta VALUES ('db_id', ?)", (secrets.token_hex(16),))
             dbid = conn.execute("SELECT value FROM meta WHERE key = 'db_id'").fetchone()[0]
@@ -2137,19 +2516,111 @@ def _modelos_cargados() -> bool:
     return any(v is not None for k, v in _SEM_CACHE.items() if k[0] == "sem")
 
 
-def precalcular_vectores(root: Path) -> dict:
+def _leer_todo_paralelo(todo: list[tuple]) -> list[tuple[bytes, str]]:
+    """Lee bytes y sha256 de archivos en paralelo (open/read sueltan el GIL en Windows)."""
+    n = len(todo)
+    if n < 16:
+        out = []
+        for _, p, _, _, _ in todo:
+            data = p.read_bytes()
+            out.append((data, sha256_bytes(data)))
+        return out
+    import threading
+
+    out: list[tuple[bytes, str] | None] = [None] * n
+    err: list[BaseException] = []
+    idx = [0]
+    lk = threading.Lock()
+    nw = min(8, n)
+
+    def _run():
+        while True:
+            with lk:
+                i = idx[0]
+                if i >= n:
+                    return
+                idx[0] = i + 1
+            try:
+                data = todo[i][1].read_bytes()
+                out[i] = (data, sha256_bytes(data))
+            except BaseException as exc:
+                err.append(exc)
+                return
+
+    hilos = [threading.Thread(target=_run, daemon=True) for _ in range(nw)]
+    for h in hilos:
+        h.start()
+    for h in hilos:
+        h.join()
+    if err:
+        raise err[0]
+    return out  # type: ignore[return-value]
+
+
+def _preparar_lote_docs(rel: str, kind: str, docs: list[dict], known_ids: set[str],
+                        next_rowid: list[int], doc_rows: list[tuple], fts_rows: list[tuple],
+                        path_rows: list[tuple], link_rows: list[tuple]) -> int:
+    """Acumula filas de un archivo en las listas de insercion masiva (camino rapido force=True)."""
+    prefix = _KIND_PREFIX.get(kind, "doc")
+    n = 0
+    for ord_, d in enumerate(docs):
+        doc_id = d["id"] or make_id(prefix, d["seed"])
+        if doc_id in known_ids:
+            if kind == "decision":
+                continue
+            base_seed = d["seed"] or doc_id
+            doc_id = make_id(prefix, base_seed, 16)
+            k = 2
+            while doc_id in known_ids:
+                doc_id = make_id(prefix, f"{base_seed}|{k}", 16)
+                k += 1
+        known_ids.add(doc_id)
+        rid = next_rowid[0]
+        next_rowid[0] = rid + 1
+        sem_hash, sem_ok = _sem_fields(kind, d["title"], d["description"], d["section"], d["body"])
+        refs = d["referenced_paths"]
+        doc_rows.append((
+            rid, doc_id, kind, rel, ord_, d["title"], d["description"], d["section"], d["body"], d["status"],
+            d["superseded_by"] or "", d["verified_commit"], json.dumps(refs, ensure_ascii=False) if refs else "[]",
+            d["confirmada"], d["fuente"], sem_hash, sem_ok, d.get("confianza") or "verificada",
+            d.get("canal") or "", d.get("capa") or "",
+        ))
+        fts_title = d["title"].replace("-", " ") + (" " + d["fts_extra"] if d.get("fts_extra") else "")
+        fts_rows.append((rid, doc_id, fts_title, d["description"], d["fts_section"], d["body"]))
+        for rp in refs:
+            np_ = _norm_path(rp)
+            if np_:
+                path_rows.append((np_, doc_id))
+                base = np_.rsplit("/", 1)[-1]
+                if base != np_:
+                    path_rows.append((base, doc_id))
+        for t, k in extract_doc_links(d["body"], d["description"]):
+            if not (k == "id" and doc_id.startswith(t)):
+                link_rows.append((doc_id, t, k))
+        if d.get("sustituye"):
+            for t in d["sustituye"]:
+                if t:
+                    link_rows.append((doc_id, t, "sustituye"))
+        n += 1
+    return n
+
+
+def precalcular_vectores(root: Path, _candidate_ids: list[str] | None = None,
+                         _conn: sqlite3.Connection | None = None, _cfg: dict | None = None) -> dict:
     """Vectores pendientes de la capa semantica (0 dependencias: si no hay modelos, no hace nada)."""
-    sem = get_semantic_ctx(load_config(root))
+    sem = get_semantic_ctx(load_config(root) if _cfg is None else _cfg)
     if sem is None:
         return {"calculados": 0, "modelo": None}
     t0 = time.perf_counter()
-    conn = connect(index_path(root))
+    own_conn = _conn is None
+    conn = connect(index_path(root)) if own_conn else _conn
     try:
-        n = _ensure_vectors(conn, sem)
+        n = _ensure_vectors(conn, sem, candidate_ids=_candidate_ids)
     except Exception as exc:  # un fallo del modelo no rompe el indexado: la consulta los calculara
         return {"calculados": 0, "modelo": sem["name"], "error": f"{type(exc).__name__}: {exc}"[:200]}
     finally:
-        conn.close()
+        if own_conn:
+            conn.close()
     return {"calculados": n, "modelo": sem["name"], "segundos": round(time.perf_counter() - t0, 1)}
 
 
@@ -2213,10 +2684,25 @@ def build_index(root: Path, force: bool = False, vectores: bool = False,
     """Indexa de forma incremental. `force` reconstruye todo dentro de una transaccion. Los vectores pendientes se
     calculan aqui (fuera del candado del indice) si se piden o si los modelos ya estan cargados en este proceso y
     algo cambio: asi la primera consulta no paga el arranque en frio."""
-    info = _build_index(root, force)
+    root_r = root.resolve()
+    conn_box: list = []
+    cfg_box: list = []
+    want_vec_pre = bool(vectores or _modelos_cargados())
+    info = _build_index(root_r, force, _keep_conn=conn_box if want_vec_pre else None, _cfg_out=cfg_box)
+    cand_ids = info.pop("_inserted_ids", None)
     con_vectores = bool(vectores or (info["updated_files"] and _modelos_cargados()))
-    if con_vectores or calibrar_conformal is True:
-        info["vectores"] = precalcular_vectores(root.resolve())
+    kept_conn = conn_box[0] if conn_box else None
+    try:
+        if con_vectores or calibrar_conformal is True:
+            info["vectores"] = precalcular_vectores(
+                root_r,
+                _candidate_ids=cand_ids if not force else None,
+                _conn=kept_conn,
+                _cfg=cfg_box[0] if cfg_box else None,
+            )
+    finally:
+        if kept_conn is not None:
+            kept_conn.close()
     activar_conf = calibrar_conformal if calibrar_conformal is not None else (
         os.environ.get("MEM_CONFORMAL") == "1" and bool(vectores)
     )
@@ -2231,27 +2717,65 @@ def build_index(root: Path, force: bool = False, vectores: bool = False,
     return info
 
 
-def _build_index(root: Path, force: bool = False) -> dict:
+def _index_al_dia_en_conn(conn: sqlite3.Connection, root: Path, cfg: dict) -> dict | None:
+    """Comprueba en una conexion ya abierta si el indice esta al dia (sin candado ni segunda apertura).
+    Devuelve el dict de info si 0 archivos cambiaron; None si hace falta reindexar o migrar."""
+    if conn.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION:
+        return None
+    sources, problems = _index_sources_con_stats(root, cfg)
+    known = {r[0]: (r[1], r[2]) for r in conn.execute("SELECT path, mtime_ns, size FROM files")}
+    if len(known) != len(sources):
+        return None
+    idx_md = root / "memoria" / "notas" / "MEMORY.md"
+    try:
+        md_st = idx_md.stat()
+        md_hash = f"{md_st.st_mtime_ns}:{md_st.st_size}"
+    except OSError:
+        md_hash = ""
+    row_md = conn.execute("SELECT value FROM meta WHERE key = 'memory_md'").fetchone()
+    if (row_md[0] if row_md else "") != md_hash:
+        return None
+    row_av = conn.execute("SELECT value FROM meta WHERE key = 'doc_avisos'").fetchone()
+    stored = json.loads(row_av[0]) if row_av else {}
+    avisos: dict = dict(stored.get("avisos") or {})
+    if avisos and _doc_libs_signature() != stored.get("libs", ""):
+        return None
+    for rel, _, _, mtime_ns, size in sources:
+        prev = known.get(rel)
+        if prev is None or prev[0] != mtime_ns or prev[1] != size:
+            return None
+    total = conn.execute("SELECT COUNT(*) FROM docs").fetchone()[0]
+    current = {rel for rel, _, _, _, _ in sources}
+    return {"updated_files": 0, "total_docs": total,
+            "problemas": problems + [avisos[r] for r in sorted(avisos) if r in current]}
+
+
+def _build_index(root: Path, force: bool = False, _keep_conn: list | None = None,
+                 _cfg_out: list | None = None) -> dict:
     root = root.resolve()
     cfg = load_config(root)
+    if _cfg_out is not None:
+        _cfg_out.append(cfg)
     db_p = index_path(root)
     with lock_for(root, "index", timeout=30):
         try:
-            return _build_index_once(root, cfg, db_p, force)
+            return _build_index_once(root, cfg, db_p, force, _keep_conn=_keep_conn)
         except sqlite3.DatabaseError:
             _reset_corrupt_index(db_p)
-            info = _build_index_once(root, cfg, db_p, force=True)
+            info = _build_index_once(root, cfg, db_p, force=True, _keep_conn=_keep_conn)
             info["reconstruido"] = True
             return info
 
 
-def _build_index_once(root: Path, cfg: dict, db_p: Path, force: bool = False) -> dict:
+def _build_index_once(root: Path, cfg: dict, db_p: Path, force: bool = False,
+                      _keep_conn: list | None = None) -> dict:
     conn = connect(db_p)
+    keep = False
     try:
         ensure_schema(conn)
-        sources, problems = index_sources(root, cfg)
+        sources, problems = _index_sources_con_stats(root, cfg)
         known = {r[0]: (r[1], r[2], r[3]) for r in conn.execute("SELECT path, mtime_ns, size, sha256 FROM files")}
-        current = {rel for rel, _, _ in sources}
+        current = {rel for rel, _, _, _, _ in sources}
         # Avisos de documentos (PDF escaneado, libreria ausente...) guardados para que se sigan viendo
         # aunque el archivo no se vuelva a leer. Si cambian las librerias instaladas, se reintentan.
         row = conn.execute("SELECT value FROM meta WHERE key = 'doc_avisos'").fetchone()
@@ -2261,19 +2785,19 @@ def _build_index_once(root: Path, cfg: dict, db_p: Path, force: bool = False) ->
         retry = set(avisos) if avisos and libs != stored.get("libs") else set()
         # Si cambia notas/MEMORY.md se releen las notas: su linea es la descripcion de las que no traen una.
         idx_md = root / "memoria" / "notas" / "MEMORY.md"
-        md_st = idx_md.stat() if idx_md.is_file() else None
-        md_hash = f"{md_st.st_mtime_ns}:{md_st.st_size}" if md_st else ""  # sin leerlo en cada consulta
+        try:
+            md_st = idx_md.stat()
+            md_hash = f"{md_st.st_mtime_ns}:{md_st.st_size}"
+        except OSError:
+            md_hash = ""  # sin leerlo en cada consulta
         row = conn.execute("SELECT value FROM meta WHERE key = 'memory_md'").fetchone()
         if (row[0] if row else "") != md_hash:
-            retry |= {rel for rel, _, kind in sources if kind == "nota"}
-        stats_cache = {}
+            retry |= {rel for rel, _, kind, _, _ in sources if kind == "nota"}
         todo = []
-        for rel, p, kind in sources:
-            st = p.stat()
-            stats_cache[rel] = (st.st_mtime_ns, st.st_size)
+        for rel, p, kind, mtime_ns, size in sources:
             prev = known.get(rel)
-            if force or rel in retry or prev is None or prev[0] != st.st_mtime_ns or prev[1] != st.st_size:
-                todo.append((rel, p, kind))
+            if force or rel in retry or prev is None or prev[0] != mtime_ns or prev[1] != size:
+                todo.append((rel, p, kind, mtime_ns, size))
         removed = [rel for rel in known if rel not in current]
 
         def with_avisos(probs: list[str]) -> list[str]:
@@ -2281,40 +2805,91 @@ def _build_index_once(root: Path, cfg: dict, db_p: Path, force: bool = False) ->
 
         if not todo and not removed and not force:
             total = conn.execute("SELECT COUNT(*) FROM docs").fetchone()[0]
+            if _keep_conn is not None:
+                _keep_conn.append(conn)
+                keep = True
             return {"updated_files": 0, "total_docs": total, "problemas": with_avisos(problems)}
         updated = 0
+        if force or len(todo) >= 32:
+            conn.execute("PRAGMA cache_size=-8192")
+        memory_desc = _memory_md_desc(root) if any(k == "nota" for _, _, k, _, _ in todo) else {}
+        fts_sync = True if force else _fts_rowid_sync_ok(conn)
+        removed_ids: set[str] = set()
+        inserted_ids: set[str] = set()
+        # Leer bytes + sha256 en paralelo fuera del candado de transaccion SQLite (suelta el GIL en Windows).
+        leidos = _leer_todo_paralelo(todo) if todo else []
         conn.execute("BEGIN IMMEDIATE")
         try:
             if force:
                 for t in ("docs", "docs_fts", "doc_paths", "doc_links", "files"):
                     conn.execute(f"DELETE FROM {t}")
+                conn.execute("INSERT OR REPLACE INTO meta VALUES ('fts_rowid_sync', '1')")
                 known = {}
                 avisos = {}
-            for rel, p, kind in todo:
-                data = p.read_bytes()
-                digest = sha256_bytes(data)
-                mtime_ns, size = stats_cache[rel]
-                prev = known.get(rel)
-                if prev is not None and prev[2] == digest and rel not in retry:
-                    conn.execute("UPDATE files SET mtime_ns = ?, size = ? WHERE path = ?", (mtime_ns, size, rel))
-                    continue
-                avisos.pop(rel, None)
-                if kind == "doc" and p.suffix.lower() != ".md":
-                    try:
-                        sections, aviso = _extract_doc_sections(p, data)
-                    except Exception as exc:  # documento corrupto o cifrado: se avisa, nunca rompe el indice
-                        sections, aviso = [], f"No se pudo leer {p.name}: {type(exc).__name__}: {exc}"[:300]
-                    if aviso:
-                        avisos[rel] = aviso
-                    docs = _docs_for_sections(rel, sections)
-                else:
-                    docs = _docs_for_file(root, rel, kind, decode_text(data))
-                _delete_file_docs(conn, rel)
-                _insert_docs(conn, rel, kind, docs)
-                conn.execute("INSERT OR REPLACE INTO files VALUES (?,?,?,?)", (rel, mtime_ns, size, digest))
-                updated += 1
+                known_ids: set[str] = set()
+                next_rowid = [1]
+                bulk_docs: list[tuple] = []
+                bulk_fts: list[tuple] = []
+                bulk_paths: list[tuple] = []
+                bulk_links: list[tuple] = []
+                bulk_files: list[tuple] = []
+                for (rel, p, kind, mtime_ns, size), (data, digest) in zip(todo, leidos):
+                    if kind == "doc" and p.suffix.lower() != ".md":
+                        try:
+                            sections, aviso = _extract_doc_sections(p, data)
+                        except Exception as exc:
+                            sections, aviso = [], f"No se pudo leer {p.name}: {type(exc).__name__}: {exc}"[:300]
+                        if aviso:
+                            avisos[rel] = aviso
+                        docs = _docs_for_sections(rel, sections)
+                    else:
+                        docs = _docs_for_file(root, rel, kind, decode_text(data), memory_desc=memory_desc)
+                    _preparar_lote_docs(rel, kind, docs, known_ids, next_rowid,
+                                        bulk_docs, bulk_fts, bulk_paths, bulk_links)
+                    bulk_files.append((rel, mtime_ns, size, digest))
+                    updated += 1
+                if bulk_docs:
+                    conn.executemany(
+                        "INSERT INTO docs (rowid, id, kind, file, ord, title, description, section, body, status, "
+                        "superseded_by, verified_commit, referenced_paths, confirmada, fuente, sem_hash, sem_ok, "
+                        "confianza, canal, capa) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        bulk_docs,
+                    )
+                if bulk_fts:
+                    conn.executemany(
+                        "INSERT INTO docs_fts (rowid, id, title, description, section, body) VALUES (?,?,?,?,?,?)",
+                        bulk_fts,
+                    )
+                if bulk_paths:
+                    conn.executemany("INSERT INTO doc_paths VALUES (?,?)", bulk_paths)
+                if bulk_links:
+                    conn.executemany("INSERT INTO doc_links VALUES (?,?,?)", bulk_links)
+                if bulk_files:
+                    conn.executemany("INSERT OR REPLACE INTO files VALUES (?,?,?,?)", bulk_files)
+            else:
+                for (rel, p, kind, mtime_ns, size), (data, digest) in zip(todo, leidos):
+                    prev = known.get(rel)
+                    if prev is not None and prev[2] == digest and rel not in retry:
+                        conn.execute("UPDATE files SET mtime_ns = ?, size = ? WHERE path = ?", (mtime_ns, size, rel))
+                        continue
+                    avisos.pop(rel, None)
+                    if kind == "doc" and p.suffix.lower() != ".md":
+                        try:
+                            sections, aviso = _extract_doc_sections(p, data)
+                        except Exception as exc:  # documento corrupto o cifrado: se avisa, nunca rompe el indice
+                            sections, aviso = [], f"No se pudo leer {p.name}: {type(exc).__name__}: {exc}"[:300]
+                        if aviso:
+                            avisos[rel] = aviso
+                        docs = _docs_for_sections(rel, sections)
+                    else:
+                        docs = _docs_for_file(root, rel, kind, decode_text(data), memory_desc=memory_desc)
+                    if prev is not None:
+                        removed_ids.update(_delete_file_docs(conn, rel, fts_by_rowid=fts_sync))
+                    _insert_docs(conn, rel, kind, docs, fts_by_rowid=fts_sync, out_ids=inserted_ids)
+                    conn.execute("INSERT OR REPLACE INTO files VALUES (?,?,?,?)", (rel, mtime_ns, size, digest))
+                    updated += 1
             for rel in removed:
-                _delete_file_docs(conn, rel)
+                removed_ids.update(_delete_file_docs(conn, rel, fts_by_rowid=fts_sync))
                 conn.execute("DELETE FROM files WHERE path = ?", (rel,))
                 avisos.pop(rel, None)
                 updated += 1
@@ -2325,7 +2900,14 @@ def _build_index_once(root: Path, cfg: dict, db_p: Path, force: bool = False) ->
                              (json.dumps({"libs": libs, "avisos": avisos}, ensure_ascii=False),))
             if updated or force:
                 _aplicar_sustituye(conn)
-                conn.execute("DELETE FROM docs_vec WHERE id NOT IN (SELECT id FROM docs)")
+                if force:
+                    conn.execute("DELETE FROM docs_vec WHERE id NOT IN (SELECT id FROM docs)")
+                else:
+                    orphans = list(removed_ids - inserted_ids)
+                    for i in range(0, len(orphans), 500):
+                        chunk = orphans[i:i + 500]
+                        marks = ",".join("?" * len(chunk))
+                        conn.execute(f"DELETE FROM docs_vec WHERE id IN ({marks})", chunk)
                 conn.execute(
                     "UPDATE meta SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT) WHERE key = 'generation'"
                 )
@@ -2334,9 +2916,16 @@ def _build_index_once(root: Path, cfg: dict, db_p: Path, force: bool = False) ->
             conn.execute("ROLLBACK")
             raise
         total = conn.execute("SELECT COUNT(*) FROM docs").fetchone()[0]
-        return {"updated_files": updated, "total_docs": total, "problemas": with_avisos(problems)}
+        res_info: dict = {"updated_files": updated, "total_docs": total, "problemas": with_avisos(problems)}
+        if not force and updated and 0 < len(inserted_ids) <= 200:
+            res_info["_inserted_ids"] = sorted(inserted_ids)
+        if _keep_conn is not None:
+            _keep_conn.append(conn)
+            keep = True
+        return res_info
     finally:
-        conn.close()
+        if not keep:
+            conn.close()
 
 
 def index_verified(conn: sqlite3.Connection, root: Path, changed: list[tuple], removed: list[str],
@@ -2441,8 +3030,13 @@ def _worker_enabled() -> bool:
 
 
 def _no_local_onnx() -> bool:
-    """Perfil MCP: el proceso nunca carga ONNX; solo usa el trabajador compartido o se queda en lexico."""
-    return os.environ.get("MEM_NO_LOCAL_ONNX") == "1"
+    """Por defecto ningun cliente carga ONNX en proceso cuando el trabajador esta activo: evita que N
+    consultas en paralelo levanten N modelos (~640 MB y varios hilos cada una) y saturen la CPU. Si el
+    trabajador no responde, la busqueda degrada limpiamente a FTS5/BM25. Con MEM_NO_WORKER=1 (pruebas,
+    evaluar.py) o MEM_ALLOW_LOCAL_ONNX=1 se permite carga local; MEM_NO_LOCAL_ONNX=1 siempre la prohibe."""
+    if os.environ.get("MEM_NO_LOCAL_ONNX") == "1":
+        return True
+    return _worker_enabled() and os.environ.get("MEM_ALLOW_LOCAL_ONNX") != "1"
 
 
 def _fijar_raiz_worker(root: Path | None) -> None:
@@ -2453,6 +3047,8 @@ def _fijar_raiz_worker(root: Path | None) -> None:
 def _worker_clave() -> str:
     """Huella de compatibilidad: protocolo, carpeta de modelos y modelos forzados por variable de entorno
     (pruebas de otra variante). Sin variables forzadas, todos los proyectos del usuario dan la misma."""
+    import hashlib
+
     partes = (str(WORKER_PROTOCOLO), os.path.normcase(str(MODELS_DIR.resolve(strict=False))),
               os.environ.get("MEM_EMBEDDER", ""), os.environ.get("MEM_RERANKER", ""))
     return hashlib.sha256("|".join(partes).encode("utf-8")).hexdigest()[:12]
@@ -2565,10 +3161,98 @@ def _worker_firma(token: str, lado: str, nonce_c: str, nonce_s: str) -> str:
     return hmac.new(token.encode("utf-8"), f"{lado}|{nonce_c}|{nonce_s}".encode("utf-8"), "sha256").hexdigest()
 
 
+_WORKER_CONN_LOCK = None
+_WORKER_CONN: dict = {}  # (host, port, token) -> (sock, fh)
+
+
+def _worker_conn_close(key=None) -> None:
+    keys = list(_WORKER_CONN) if key is None else ([key] if key in _WORKER_CONN else [])
+    for k in keys:
+        pair = _WORKER_CONN.pop(k, None)
+        if pair is not None:
+            for obj in pair:
+                try:
+                    obj.close()
+                except Exception:
+                    pass
+
+
+def _worker_send_ka(state: dict, payload: dict, timeout: float = 30.0) -> dict | None:
+    """Reutiliza la conexion TCP+HMAC autenticada con el worker dentro del mismo proceso cliente
+    (evita 3-5 handshakes TCP+HMAC por consulta). Si el socket murio, reconecta una vez."""
+    import hmac
+    import secrets
+    import socket
+
+    host = state.get("host") or "127.0.0.1"
+    port = int(state["port"])
+    token = str(state["token"])
+    key = (host, port, token)
+    for intento in range(2):
+        pair = _WORKER_CONN.get(key)
+        if pair is not None:
+            sock, fh = pair
+            try:
+                sock.settimeout(timeout)
+                req = {**payload, "ka": True}
+                sock.sendall((json.dumps(req, ensure_ascii=False) + "\n").encode("utf-8"))
+                line = fh.readline().rstrip(b"\n")
+                if line:
+                    resp = json.loads(line.decode("utf-8"))
+                    if isinstance(resp, dict):
+                        return resp
+            except TimeoutError:
+                _worker_conn_close(key)
+                return {"ok": False, "error": "timeout"}
+            except Exception:
+                _worker_conn_close(key)
+                if intento == 1:
+                    return None
+        # Abrir conexion nueva con reto HMAC mutuo
+        nonce_c = secrets.token_hex(16)
+        try:
+            sock = socket.create_connection((host, port), timeout=timeout)
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            sock.settimeout(timeout)
+            fh = sock.makefile("rb")
+            sock.sendall((json.dumps({"hello": nonce_c}) + "\n").encode("utf-8"))
+            hola = json.loads(fh.readline(4096).decode("utf-8"))
+            nonce_s = str(hola.get("nonce", ""))
+            if len(nonce_s) != 32 or not hmac.compare_digest(
+                    str(hola.get("proof", "")), _worker_firma(token, "s", nonce_c, nonce_s)):
+                fh.close()
+                sock.close()
+                return None
+            req = {**payload, "auth": _worker_firma(token, "c", nonce_c, nonce_s), "ka": True}
+            sock.sendall((json.dumps(req, ensure_ascii=False) + "\n").encode("utf-8"))
+            try:
+                line = fh.readline().rstrip(b"\n")
+            except TimeoutError:
+                fh.close()
+                sock.close()
+                return {"ok": False, "error": "timeout"}
+            if not line:
+                fh.close()
+                sock.close()
+                return None
+            resp = json.loads(line.decode("utf-8"))
+            if isinstance(resp, dict) and resp.get("ok") and payload.get("op") != "shutdown":
+                _WORKER_CONN[key] = (sock, fh)
+            else:
+                fh.close()
+                sock.close()
+            return resp if isinstance(resp, dict) else None
+        except Exception:
+            return None
+    return None
+
+
 def _worker_send(state: dict, payload: dict, timeout: float = 30.0) -> dict | None:
     """Prueba mutua antes de hablar: el trabajador firma el reto del cliente con el token y solo entonces el
     cliente manda la consulta firmada. El token nunca viaja, y quien escuche en un puerto huerfano no recibe
     ni el token ni la consulta."""
+    if payload.get("op") in ("embed", "rerank", "embed_search"):
+        return _worker_send_ka(state, payload, timeout=timeout)
     import hmac
     import secrets
     import socket
@@ -2588,7 +3272,10 @@ def _worker_send(state: dict, payload: dict, timeout: float = 30.0) -> dict | No
                 return None
             req = {**payload, "auth": _worker_firma(token, "c", nonce_c, nonce_s)}
             sock.sendall((json.dumps(req, ensure_ascii=False) + "\n").encode("utf-8"))
-            line = fh.readline().rstrip(b"\n")
+            try:
+                line = fh.readline().rstrip(b"\n")
+            except TimeoutError:
+                return {"ok": False, "error": "timeout"}
         if not line:
             return None
         resp = json.loads(line.decode("utf-8"))
@@ -2597,13 +3284,28 @@ def _worker_send(state: dict, payload: dict, timeout: float = 30.0) -> dict | No
         return None
 
 
+def _worker_fast_state() -> dict | None:
+    """Devuelve el estado del worker vivo sin hacer ping TCP si el archivo de estado apunta a un PID vivo.
+    Si no existe (arranque en frio) o es externo, cae a _ensure_worker()."""
+    if not _worker_enabled():
+        return None
+    if os.environ.get("MEM_WORKER_ADDR", "").strip():
+        return _ensure_worker()
+    st = _worker_read_state()
+    if st is not None:
+        return st
+    return _ensure_worker()
+
+
 def _remote_call(ctx: dict, payload: dict) -> dict | None:
-    """Envia una inferencia al trabajador. Si no responde (p. ej. cerro por TTL), su direccion ya no vale: se
-    olvida y se reconecta una sola vez. Sin respuesta y en perfil MCP lanza SemanticUnavailable; si no, None
-    (quien llama decide si carga el modelo en proceso)."""
+    """Envia una inferencia al trabajador. Si no responde o estaba cerrando (p. ej. por TTL), su direccion ya
+    no vale: se olvida y se reconecta una sola vez. Si expiro por carga (timeout) o devolvio error, no duplica
+    el trabajo reintentando en caliente. Sin respuesta y con _no_local_onnx() lanza SemanticUnavailable (la
+    busqueda degrada a FTS5/BM25 sin cargar ONNX en proceso)."""
     st = ctx.get("worker") or _ensure_worker()
     resp = _worker_send(st, payload) if st else None
-    if not (resp and resp.get("ok")):
+    if resp is None or (not resp.get("ok") and resp.get("error") == "shutdown"):
+        _worker_conn_close()
         ctx["worker"] = None
         st = _ensure_worker()
         if st:
@@ -2651,15 +3353,27 @@ def _ensure_worker(timeout_start: float = 3.0) -> dict | None:
 
 
 def _spawn_worker(timeout_start: float) -> dict | None:
+    import subprocess
+
     idle_s = float(os.environ.get("MEM_WORKER_IDLE_S", str(_WORKER_IDLE_DEFAULT)) or _WORKER_IDLE_DEFAULT)
     env = dict(os.environ)
     env["MEM_IS_WORKER"] = "1"
     env["MEM_WORKER_STATE"] = str(_worker_state_path())  # el hijo usa exactamente la misma ruta que el cliente
     env.pop("MEM_NO_LOCAL_ONNX", None)  # el trabajador es justo quien carga los modelos
-    cmd = [sys.executable, str(Path(__file__).resolve()), "_semantic-worker", "--idle", str(idle_s)]
+    # Evita que OpenBLAS de numpy reserve cientos de MB de hilos ociosos en el proceso del worker.
+    for _blas_var in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):
+        env.setdefault(_blas_var, "1")
+    script = Path(__file__).resolve()
+    if script.name == "_mem_motor.py" and (script.parent / "mem.py").is_file():
+        script = script.parent / "mem.py"  # reutiliza __pycache__/_mem_motor.*.pyc (~280 ms menos al arrancar)
+    cmd = [sys.executable, str(script), "_semantic-worker", "--idle", str(idle_s)]
     kw: dict = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL, "env": env}
     if os.name == "nt":
-        kw["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "DETACHED_PROCESS", 0)
+        kw["creationflags"] = (
+            getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            | getattr(subprocess, "DETACHED_PROCESS", 0)
+            | getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0x00004000)
+        )
     else:
         kw["start_new_session"] = True
     try:
@@ -2668,8 +3382,8 @@ def _spawn_worker(timeout_start: float) -> dict | None:
         return None
     deadline = time.monotonic() + timeout_start
     while time.monotonic() < deadline:
-        time.sleep(0.05)
-        st = _probe_worker()
+        time.sleep(0.01)
+        st = _worker_read_state()
         if st:
             return st
     return None
@@ -2682,6 +3396,7 @@ def _stop_semantic_worker() -> bool:
     if not any(os.environ.get(v) for v in ("MEM_WORKER_STATE", "MEM_WORKER_DIR", "MEM_WORKER_LOCAL")):
         estados.append(_worker_read_state(Path.home() / ".certeza" / "semantic-worker.json"))
     parado = False
+    _worker_conn_close()
     for st in estados:
         if st:
             resp = _worker_send(st, {"op": "shutdown"}, timeout=2.0)
@@ -2701,11 +3416,42 @@ def _run_semantic_worker(idle_s: float = _WORKER_IDLE_DEFAULT) -> bool:
     alive = _worker_alive_lock()
     if not alive.acquire():
         return False
+    if os.name == "nt":
+        try:
+            import ctypes
+
+            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            k32.GetCurrentProcess.restype = ctypes.c_void_p
+            k32.SetPriorityClass.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+            k32.SetPriorityClass(k32.GetCurrentProcess(), 0x00004000)  # BELOW_NORMAL_PRIORITY_CLASS
+        except Exception:
+            pass
+    elif hasattr(os, "nice"):
+        try:
+            os.nice(10)
+        except OSError:
+            pass
     try:
         _serve_semantic_worker(idle_s)
         return True
     finally:
         alive.release()
+
+
+def _cliente_desconectado(conn) -> bool:
+    """Detecta si el cliente cerro el socket mientras espera la inferencia (protocolo de 1 linea por conexion)."""
+    if conn is None:
+        return False
+    import select
+    import socket
+
+    try:
+        r, _, _ = select.select([conn], [], [], 0.0)
+        if not r:
+            return False
+        return conn.recv(1, socket.MSG_PEEK) == b""
+    except (OSError, ValueError):
+        return True
 
 
 def _crear_socket_worker(host: str = "127.0.0.1", port: int = 0):
@@ -2726,12 +3472,55 @@ def _crear_socket_worker(host: str = "127.0.0.1", port: int = 0):
     return srv
 
 
+_TRIM_FN_CACHE: list = []
+
+
+def _init_trim_memory() -> None:
+    if _TRIM_FN_CACHE:
+        return
+    try:
+        if os.name == "nt":
+            import ctypes
+            from ctypes import wintypes
+
+            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            psapi = ctypes.WinDLL("psapi", use_last_error=True)
+            k32.GetCurrentProcess.restype = ctypes.c_void_p
+            psapi.EmptyWorkingSet.argtypes = [ctypes.c_void_p]
+            psapi.EmptyWorkingSet.restype = wintypes.BOOL
+            proc = k32.GetCurrentProcess()
+            _TRIM_FN_CACHE.append(lambda: psapi.EmptyWorkingSet(proc))
+        else:
+            import ctypes
+
+            libc = ctypes.CDLL("libc.so.6")
+            if hasattr(libc, "malloc_trim"):
+                libc.malloc_trim.argtypes = [ctypes.c_size_t]
+                libc.malloc_trim.restype = ctypes.c_int
+                _TRIM_FN_CACHE.append(lambda: libc.malloc_trim(0))
+            else:
+                _TRIM_FN_CACHE.append(lambda: None)
+    except Exception:
+        _TRIM_FN_CACHE.append(lambda: None)
+
+
+def _trim_process_memory() -> None:
+    """Devuelve al SO las paginas inactivas del working set (Windows) o el heap libre (Linux) con 0% CPU."""
+    if not _TRIM_FN_CACHE:
+        _init_trim_memory()
+    try:
+        _TRIM_FN_CACHE[0]()
+    except Exception:
+        pass
+
+
 def _serve_semantic_worker(idle_s: float, clock=time.monotonic, backend=None, poll: float = 0.5) -> None:
     """Worker semantico local bajo demanda: escucha solo en 127.0.0.1 y se cierra tras `idle_s` sin inferencia.
 
     El TTL cuenta desde la ultima inferencia terminada (embed o rerank): los ping, que hacen los clientes solo
     para saber si sigue vivo, no lo renuevan. `clock`, `backend(op, req)` y `poll` permiten probarlo sin modelos
     ni esperas largas."""
+    import gc
     import itertools
     import queue
     import secrets
@@ -2771,24 +3560,264 @@ def _serve_semantic_worker(idle_s: float, clock=time.monotonic, backend=None, po
         _replace_retry(tmp, state_p)
 
     local_models: dict[tuple[str, str], dict] = {}
+    local_rerank_keys: set[tuple[str, str]] = set()
+    models_lock = threading.Lock()
+    embed_cache: "collections.OrderedDict" = collections.OrderedDict()
+    embed_cache_lock = threading.Lock()
+    proj_vec_cache: "collections.OrderedDict" = collections.OrderedDict()
+    proj_vec_lock = threading.Lock()
+    bulk_embed_lock = threading.Lock()
+    PROJ_CACHE_MAX = 4
+    PROJ_CACHE_BYTES = 16 * 1024 * 1024  # tope estricto <= 16 MB para matrices cuantizadas por proyecto
+    preloading: dict[tuple[str, str], threading.Thread] = {}
 
     def _get_local(model_name: str, rel: str, pooling: str = "", par: bool = False) -> dict:
         key = (model_name, rel)
-        if key not in local_models:
-            base = _load_onnx(MODELS_DIR / model_name, rel, par=par and RERANK_PARALELO)
-            if pooling:
-                base["pooling"] = pooling
+        t_pre = preloading.get(key)
+        if t_pre is not None and t_pre.is_alive() and t_pre is not threading.current_thread():
+            t_pre.join()
+        with models_lock:
+            if key in local_models:
+                if pooling and "pooling" not in local_models[key]:
+                    local_models[key]["pooling"] = pooling
+                return local_models[key]
+        base = _load_onnx(MODELS_DIR / model_name, rel, par=par and RERANK_PARALELO)
+        if pooling:
+            base["pooling"] = pooling
+        with models_lock:
             local_models[key] = base
-        elif pooling and "pooling" not in local_models[key]:
-            local_models[key]["pooling"] = pooling
-        return local_models[key]
+            if par:
+                local_rerank_keys.add(key)
+        return base
+
+    # Pre-calentamiento en segundo plano de librerias base, tokenizador y embedder por defecto.
+    if backend is None:
+        spec_emb = _pick({}, "MEM_EMBEDDER", "embedder", SEM_MODELS, None)
+
+        def _warm_tok() -> None:
+            try:
+                if spec_emb is not None:
+                    tok_p = MODELS_DIR / spec_emb[0] / "tokenizer.json"
+                    if tok_p.is_file():
+                        _load_tokenizer(tok_p, max_length=160)
+            except Exception:
+                pass
+
+        def _warm_imports() -> None:
+            for _v in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):
+                os.environ.setdefault(_v, "1")
+            _init_trim_memory()
+            try:
+                import numpy  # noqa: F401
+                import onnxruntime  # noqa: F401
+                _pool_rerank(onnx_hilos())
+                if spec_emb is not None:
+                    _get_local(spec_emb[0], spec_emb[1], spec_emb[3], par=False)
+            except Exception:
+                pass
+
+        if spec_emb is not None:
+            threading.Thread(target=_warm_tok, name="certeza-warm-tok", daemon=True).start()
+        t_warm = threading.Thread(target=_warm_imports, name="certeza-warm-imp", daemon=True)
+        if spec_emb is not None:
+            preloading[(spec_emb[0], spec_emb[1])] = t_warm
+        t_warm.start()
+
+    def _preload_async(model_name: str, rel: str) -> None:
+        key = (model_name, rel)
+        with models_lock:
+            if key in local_models or (key in preloading and preloading[key].is_alive()):
+                return
+            t = threading.Thread(target=lambda: _get_local(model_name, rel, par=True),
+                                 name="certeza-preload", daemon=True)
+            preloading[key] = t
+        t.start()
+
+    def _unload_rerankers() -> bool:
+        descargados = 0
+        with models_lock:
+            for key in list(local_rerank_keys):
+                m = local_models.pop(key, None)
+                local_rerank_keys.discard(key)
+                if m is not None:
+                    p = m.get("path")
+                    if p is not None:
+                        _ONNX_PROCESO.pop(str(Path(p).resolve()), None)
+                    descargados += 1
+        if descargados:
+            gc.collect()
+            _trim_process_memory()
+        return descargados > 0
+
+    def _get_cached_embed_np(model_n: str, rel_n: str, pool_n: str, texts: list[str], batch_size: int = 1):
+        """Obtiene matriz float32 (N, dim) usando embed_cache compacta en bytes float16 (1,5 KB/vector)."""
+        import numpy as np  # type: ignore
+
+        claves = [(model_n, rel_n, pool_n, t) for t in texts]
+        out_raw: list[bytes | None] = [None] * len(texts)
+        faltan_idx: list[int] = []
+        if CACHE_ON:
+            with embed_cache_lock:
+                for i, k in enumerate(claves):
+                    v = embed_cache.get(k)
+                    if v is not None:
+                        embed_cache.move_to_end(k)
+                        out_raw[i] = v
+                    else:
+                        faltan_idx.append(i)
+        else:
+            faltan_idx = list(range(len(texts)))
+        if faltan_idx:
+            m = _get_local(model_n, rel_n, pool_n)
+            raw_arr = embed_texts(m, [texts[i] for i in faltan_idx], batch_size=batch_size)
+            arr = raw_arr if isinstance(raw_arr, np.ndarray) else np.asarray(raw_arr.tolist(), dtype=np.float32)
+            for pos, i in enumerate(faltan_idx):
+                b = arr[pos].astype(np.float16).tobytes()
+                out_raw[i] = b
+                if CACHE_ON:
+                    with embed_cache_lock:
+                        embed_cache[claves[i]] = b
+                        embed_cache.move_to_end(claves[i])
+                        while len(embed_cache) > CACHE_PARES_MAX:
+                            embed_cache.popitem(last=False)
+        dim = len(out_raw[0]) // 2 if out_raw and out_raw[0] else 1
+        return np.frombuffer(b"".join(out_raw), dtype=np.float16).reshape(len(texts), dim).astype(np.float32)  # type: ignore[arg-type]
+
+    def _get_proj_matrix(db_path_s: str, db_id: str, gen: int, vec_key: str, inc_over: bool) -> dict | None:
+        """Carga en el worker la matriz de vectores de un proyecto en formato compacto int8+escala (<= 16 MB LRU)."""
+        ck = (db_path_s, db_id, gen, vec_key, inc_over)
+        with proj_vec_lock:
+            ent = proj_vec_cache.get(ck)
+            if ent is not None:
+                proj_vec_cache.move_to_end(ck)
+                return ent
+        db_p = Path(db_path_s)
+        if not db_p.is_file():
+            return None
+        import struct
+        import numpy as np  # type: ignore
+
+        conn_ro = connect_ro(db_p)
+        try:
+            status = "" if inc_over else "AND d.status != 'overturned'"
+            rows = conn_ro.execute(
+                f"SELECT v.id, v.vec FROM docs_vec v JOIN docs d ON d.id = v.id "
+                f"WHERE d.sem_ok = 1 AND v.text_hash = ? || ':' || d.sem_hash {status} ORDER BY v.id, v.ord",
+                (vec_key,),
+            ).fetchall()
+        finally:
+            conn_ro.close()
+        if not rows:
+            return {"ids": [], "fmt": "empty", "mat": None, "scales": None, "nbytes": 0}
+        ids = [r[0] for r in rows]
+        blobs = [r[1] for r in rows]
+        if all(len(b) > 6 and b[:2] == _VEC_Q8_MAGIC for b in blobs):
+            scales = np.fromiter((struct.unpack_from("<f", b, 2)[0] for b in blobs),
+                                 dtype=np.float32, count=len(blobs))
+            dim = len(blobs[0]) - 6
+            mat = np.frombuffer(b"".join(memoryview(b)[6:] for b in blobs), dtype=np.int8).reshape(len(blobs), dim)
+            ent = {"ids": ids, "fmt": "q8", "mat": mat, "scales": scales,
+                   "nbytes": int(mat.nbytes + scales.nbytes + len(ids) * 64)}
+        elif all(not (len(b) > 6 and b[:2] == _VEC_Q8_MAGIC) for b in blobs):
+            dim = len(blobs[0]) // 2
+            mat = np.frombuffer(b"".join(blobs), dtype=np.float16).reshape(len(blobs), dim)
+            ent = {"ids": ids, "fmt": "f16", "mat": mat, "scales": None,
+                   "nbytes": int(mat.nbytes + len(ids) * 64)}
+        else:
+            mat = _unpack_vec_np(blobs, np).astype(np.float16)
+            ent = {"ids": ids, "fmt": "f16", "mat": mat, "scales": None,
+                   "nbytes": int(mat.nbytes + len(ids) * 64)}
+        with proj_vec_lock:
+            proj_vec_cache[ck] = ent
+            proj_vec_cache.move_to_end(ck)
+            while len(proj_vec_cache) > 1 and (
+                    len(proj_vec_cache) > PROJ_CACHE_MAX
+                    or sum(e["nbytes"] for e in proj_vec_cache.values()) > PROJ_CACHE_BYTES):
+                proj_vec_cache.popitem(last=False)
+        return ent
 
     def _infer(op: str, req: dict) -> dict:
         if backend is not None:
+            if op == "embed_search":
+                return {"ok": False, "error": "unsupported"}
             return backend(op, req)
+        if op == "embed_search":
+            pl = req.get("preload")
+            if isinstance(pl, list) and len(pl) == 2:
+                _preload_async(str(pl[0]), str(pl[1]))
+            ent = _get_proj_matrix(str(req["db_path"]), str(req["db_id"]), int(req["gen"]),
+                                   str(req["vec_key"]), bool(req.get("include_overturned")))
+            if ent is None or ent["mat"] is None or not ent["ids"]:
+                return {"ok": True, "empty": True}
+            import numpy as np  # type: ignore
+
+            qv = _get_cached_embed_np(str(req["model"]), str(req["rel"]), str(req.get("pooling", "mean")),
+                                      [str(req["text"])], batch_size=1)[0]
+            mat = ent["mat"]
+            if ent["fmt"] == "q8":
+                sims = (mat.astype(np.float32) @ qv) * ent["scales"]
+            else:
+                sims = mat.astype(np.float32) @ qv
+            sims_list = sims.tolist()
+            ids_all = ent["ids"]
+            best_sim: dict[str, float] = {}
+            best_ord: dict[str, int] = {}
+            ord_count: dict[str, int] = {}
+            chunk_sims_all: dict[str, list[float]] = {}
+            for cid, s in zip(ids_all, sims_list):
+                ord_c = ord_count.get(cid, 0)
+                ord_count[cid] = ord_c + 1
+                chunk_sims_all.setdefault(cid, []).append(s)
+                if cid not in best_sim or s > best_sim[cid]:
+                    best_sim[cid] = s
+                    best_ord[cid] = ord_c
+            order_ids = sorted(best_sim, key=best_sim.__getitem__, reverse=True)
+            doc_sims = [best_sim[cid] for cid in order_ids]
+            n = len(doc_sims)
+            mean = sum(doc_sims) / n
+            std = math.sqrt(sum((x - mean) ** 2 for x in doc_sims) / n) + 1e-6
+            s_ord = doc_sims  # ya ordenado descendente
+            mid = n // 2
+            med = float(s_ord[mid]) if (n & 1) else 0.5 * (s_ord[mid - 1] + s_ord[mid])
+            top_k = max(2, int(req.get("top_k", RERANK_BUDGET)))
+            cand_sim = float(req.get("cand_sim", -1.0))
+            top_ids = order_ids[:2] + [cid for cid in order_ids[2:top_k] if best_sim[cid] >= cand_sim]
+            keep = set(top_ids) | {str(x) for x in (req.get("lex_ids") or [])}
+            return {
+                "ok": True,
+                "n": n, "mean": mean, "std": std, "med": med,
+                "top_ids": top_ids,
+                "sim_by_id": {cid: best_sim[cid] for cid in keep if cid in best_sim},
+                "best_ord": {cid: best_ord[cid] for cid in keep if cid in best_ord},
+                "chunk_sims": {cid: chunk_sims_all[cid] for cid in keep if cid in chunk_sims_all},
+                "qv": qv.tolist(),
+            }
         if op == "embed":
-            m = _get_local(str(req["model"]), str(req["rel"]), str(req.get("pooling", "mean")))
-            arr = embed_texts(m, list(req.get("texts") or []), batch_size=int(req.get("batch_size", 1)))
+            pl = req.get("preload")
+            if isinstance(pl, list) and len(pl) == 2:
+                _preload_async(str(pl[0]), str(pl[1]))
+            model_n = str(req["model"])
+            rel_n = str(req["rel"])
+            pool_n = str(req.get("pooling", "mean"))
+            texts = list(req.get("texts") or [])
+            fmt = str(req.get("fmt") or "")
+            bs = int(req.get("batch_size", 1))
+            if CACHE_ON and texts and len(texts) <= WORKER_EMBED_CONSULTA and not fmt:
+                arr = _get_cached_embed_np(model_n, rel_n, pool_n, texts, batch_size=bs)
+                return {"ok": True, "vectors": arr.tolist()}
+            m = _get_local(model_n, rel_n, pool_n)
+            if len(texts) > WORKER_EMBED_CONSULTA:
+                with bulk_embed_lock:
+                    arr = embed_texts(m, texts, batch_size=bs)
+            else:
+                arr = embed_texts(m, texts, batch_size=bs)
+            if fmt == "q8":
+                import base64
+
+                np_m = m.get("np")
+                blobs = [_pack_vec_bytes(arr[i], np_m) for i in range(len(texts))]
+                stride = len(blobs[0]) if blobs else 0
+                return {"ok": True, "vecs_b64": base64.b64encode(b"".join(blobs)).decode("ascii"), "stride": stride}
             return {"ok": True, "vectors": arr.tolist()}
         m = _get_local(str(req["model"]), str(req["rel"]), par=True)
         pairs = [(str(a), str(b)) for a, b in (req.get("pairs") or [])]
@@ -2801,7 +3830,9 @@ def _serve_semantic_worker(idle_s: float, clock=time.monotonic, backend=None, po
     turno = itertools.count()
     parar = threading.Event()
     candado = threading.Lock()
-    marcas = {"ultima": clock(), "activas": 0}
+    trim_s = float(os.environ.get("MEM_WORKER_TRIM_S", "5.0") or 5.0)
+    rer_idle_s = float(os.environ.get("MEM_WORKER_RERANK_IDLE_S", "45.0") or 45.0)
+    marcas = {"ultima": clock(), "activas": 0, "trimmed": False, "en_vuelo": 0}
     huecos = threading.BoundedSemaphore(WORKER_CONEXIONES)
 
     def _borrar_estado() -> None:
@@ -2824,6 +3855,12 @@ def _serve_semantic_worker(idle_s: float, clock=time.monotonic, backend=None, po
             if parar.is_set():
                 _terminar(trabajo, {"ok": False, "error": "shutdown"})
                 continue
+            if trabajo["cancelado"].is_set():
+                _terminar(trabajo, {"ok": False, "error": "cancelled"})
+                continue
+            with candado:
+                marcas["en_vuelo"] += 1
+                marcas["trimmed"] = False
             req = trabajo["req"]
             try:
                 textos = trabajo["textos"]
@@ -2831,37 +3868,86 @@ def _serve_semantic_worker(idle_s: float, clock=time.monotonic, backend=None, po
                     trozo = textos[trabajo["hechos"]:trabajo["hechos"] + trabajo["lote"]]
                     resp = _infer("embed", {**req, "texts": trozo})
                     if resp.get("ok"):
-                        trabajo["vectores"].extend(resp.get("vectors") or [])
+                        if "vecs_b64" in resp:
+                            import base64
+
+                            trabajo.setdefault("blobs", []).append(base64.b64decode(resp["vecs_b64"]))
+                            trabajo["stride"] = resp.get("stride", 0)
+                        else:
+                            trabajo["vectores"].extend(resp.get("vectors") or [])
                         trabajo["hechos"] += len(trozo)
                         if trabajo["hechos"] < len(textos):
                             with candado:
                                 marcas["ultima"] = clock()
+                                marcas["en_vuelo"] -= 1
+                            if trabajo["cancelado"].is_set():
+                                _terminar(trabajo, {"ok": False, "error": "cancelled"})
+                                continue
                             cola.put((trabajo["prio"], trabajo["turno"], trabajo))  # cede el paso a las consultas
                             continue
-                        resp = {**resp, "vectors": trabajo["vectores"]}
+                        if "blobs" in trabajo:
+                            import base64
+
+                            resp = {"ok": True, "vecs_b64": base64.b64encode(b"".join(trabajo["blobs"])).decode("ascii"),
+                                    "stride": trabajo.get("stride", 0)}
+                        else:
+                            resp = {**resp, "vectors": trabajo["vectores"]}
                 else:
                     resp = _infer(trabajo["op"], req)
             except Exception as exc:
                 resp = {"ok": False, "error": f"{type(exc).__name__}: {exc}"[:300]}
+            hacer_trim_ws = False
             with candado:
                 marcas["ultima"] = clock()
+                marcas["en_vuelo"] -= 1
+                marcas["hechas"] = marcas.get("hechas", 0) + 1
+                if backend is None and marcas["en_vuelo"] == 0 and marcas["hechas"] % 5 == 0:
+                    hacer_trim_ws = True
             _terminar(trabajo, resp)
+            if hacer_trim_ws and os.name == "nt":
+                # En rafagas largas sin pausa, podar paginas mmap frias solo si el WS supera el techo (~340 MB).
+                try:
+                    import ctypes
+                    from ctypes import wintypes
 
-    def _encolar(op: str, req: dict) -> dict:
+                    class _PMC(ctypes.Structure):
+                        _fields_ = [("cb", wintypes.DWORD), ("PageFaultCount", wintypes.DWORD),
+                                    ("PeakWorkingSetSize", ctypes.c_size_t), ("WorkingSetSize", ctypes.c_size_t),
+                                    ("QuotaPeakPagedPoolUsage", ctypes.c_size_t), ("QuotaPagedPoolUsage", ctypes.c_size_t),
+                                    ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t), ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+                                    ("PagefileUsage", ctypes.c_size_t), ("PeakPagefileUsage", ctypes.c_size_t)]
+
+                    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+                    psapi = ctypes.WinDLL("psapi", use_last_error=True)
+                    k32.GetCurrentProcess.restype = ctypes.c_void_p
+                    psapi.GetProcessMemoryInfo.argtypes = [ctypes.c_void_p, ctypes.POINTER(_PMC), wintypes.DWORD]
+                    pmc = _PMC()
+                    pmc.cb = ctypes.sizeof(_PMC)
+                    if psapi.GetProcessMemoryInfo(k32.GetCurrentProcess(), ctypes.byref(pmc), pmc.cb):
+                        if pmc.WorkingSetSize > 340 * 1024 * 1024:
+                            _trim_process_memory()
+                except Exception:
+                    pass
+
+    def _encolar(op: str, req: dict, conn=None) -> dict:
         textos = list(req.get("texts") or []) if op == "embed" else []
         bs = max(1, int(req.get("batch_size", 1) or 1))
-        consulta = op == "rerank" or len(textos) <= WORKER_EMBED_CONSULTA
+        consulta = op in ("rerank", "embed_search") or len(textos) <= WORKER_EMBED_CONSULTA
         trabajo = {"op": op, "req": req, "textos": textos, "hechos": 0, "vectores": [], "hecho": threading.Event(),
-                   "prio": 0 if consulta else 1, "turno": next(turno),
+                   "cancelado": threading.Event(), "prio": 0 if consulta else 1, "turno": next(turno),
                    # Multiplo de batch_size: los lotes internos de embed_texts quedan iguales que sin trocear.
                    "lote": bs * max(1, WORKER_MICRO_LOTE // bs)}
         cola.put((trabajo["prio"], trabajo["turno"], trabajo))
-        while not trabajo["hecho"].wait(1.0):
-            if not motor_hilo.is_alive():  # llego tras el cierre: nadie lo va a atender
+        while not trabajo["hecho"].wait(0.25):
+            if not any(h.is_alive() for h in motor_hilos):  # llego tras el cierre: nadie lo va a atender
                 return {"ok": False, "error": "shutdown"}
+            if _cliente_desconectado(conn):
+                trabajo["cancelado"].set()
+                return {"ok": False, "error": "cancelled"}
         return trabajo["resp"]
 
     def _atender(conn) -> None:
+        activo = True
         try:
             conn.settimeout(30.0)
             conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
@@ -2881,9 +3967,12 @@ def _serve_semantic_worker(idle_s: float, clock=time.monotonic, backend=None, po
                 # Clientes anteriores al reto (proyectos aun sin propagar): token directo.
                 autorizado = secrets.compare_digest(str(req.get("token", "")), token)
             if not autorizado:
-                resp: dict = {"ok": False, "error": "unauthorized"}
-            else:
+                conn.sendall((json.dumps({"ok": False, "error": "unauthorized"}, ensure_ascii=False) + "\n").encode("utf-8"))
+                return
+            ka_wait = min(2.0, max(0.25, idle_s * 0.4))
+            while True:
                 op = req.get("op")
+                ka = bool(req.get("ka"))
                 if op == "ping":
                     resp = {"ok": True, "pid": os.getpid(), "models_dir": state["models_dir"], "idle_s": idle_s,
                             "protocolo": WORKER_PROTOCOLO}
@@ -2891,11 +3980,32 @@ def _serve_semantic_worker(idle_s: float, clock=time.monotonic, backend=None, po
                     resp = {"ok": True}
                     parar.set()
                     _borrar_estado()  # antes de contestar: quien pidio parar ya no lo encuentra
-                elif op in ("embed", "rerank"):
-                    resp = _encolar(op, req)
+                    ka = False
+                elif op in ("embed", "rerank", "embed_search"):
+                    resp = _encolar(op, req, conn)
                 else:
                     resp = {"ok": False, "error": f"op desconocida: {op}"}
-            conn.sendall((json.dumps(resp, ensure_ascii=False) + "\n").encode("utf-8"))
+                conn.sendall((json.dumps(resp, ensure_ascii=False) + "\n").encode("utf-8"))
+                if not ka or parar.is_set():
+                    break
+                # Esperando la siguiente peticion en keep-alive no bloquea el TTL de reposo.
+                with candado:
+                    marcas["activas"] -= 1
+                    activo = False
+                conn.settimeout(ka_wait)
+                try:
+                    line = fh.readline(16 * 1024 * 1024)
+                except (TimeoutError, socket.timeout, OSError):
+                    break
+                if not line or not line.strip() or parar.is_set():
+                    break
+                with candado:
+                    marcas["activas"] += 1
+                    activo = True
+                conn.settimeout(30.0)
+                req = json.loads(line.decode("utf-8"))
+                if not isinstance(req, dict):
+                    break
         except Exception as exc:
             try:
                 conn.sendall((json.dumps({"ok": False, "error": f"{type(exc).__name__}: {exc}"[:300]}) + "\n").encode("utf-8"))
@@ -2906,18 +4016,36 @@ def _serve_semantic_worker(idle_s: float, clock=time.monotonic, backend=None, po
                 conn.close()
             except Exception:
                 pass
-            with candado:
-                marcas["activas"] -= 1
+            if activo:
+                with candado:
+                    marcas["activas"] -= 1
             huecos.release()
 
-    motor_hilo = threading.Thread(target=_inferencia, name="certeza-inferencia", daemon=True)
-    motor_hilo.start()
+    n_cons = min(4, max(2, onnx_hilos())) if backend is None else 1
+    motor_hilos = [threading.Thread(target=_inferencia, name=f"certeza-inferencia-{i}", daemon=True)
+                   for i in range(n_cons)]
+    for _mh in motor_hilos:
+        _mh.start()
     try:
         while not parar.is_set():
+            hacer_trim = False
+            hacer_unload_rer = False
             with candado:
+                ocioso = clock() - marcas["ultima"]
                 # El TTL cuenta desde la ultima inferencia terminada y nunca corta una conexion en curso.
-                if marcas["activas"] == 0 and clock() - marcas["ultima"] >= max(0.5, idle_s):
-                    break
+                if marcas["activas"] == 0 and marcas["en_vuelo"] == 0:
+                    if ocioso >= max(0.5, idle_s):
+                        break
+                    if backend is None and rer_idle_s > 0 and ocioso >= rer_idle_s and local_rerank_keys:
+                        hacer_unload_rer = True
+                        marcas["trimmed"] = True
+                    elif backend is None and trim_s > 0 and ocioso >= trim_s and not marcas["trimmed"]:
+                        hacer_trim = True
+                        marcas["trimmed"] = True
+            if hacer_unload_rer:
+                _unload_rerankers()
+            elif hacer_trim:
+                _trim_process_memory()
             if not huecos.acquire(timeout=poll):
                 continue
             try:
@@ -2930,7 +4058,8 @@ def _serve_semantic_worker(idle_s: float, clock=time.monotonic, backend=None, po
             threading.Thread(target=_atender, args=(conn,), name="certeza-conexion", daemon=True).start()
     finally:
         parar.set()
-        cola.put((2, -1, None))  # tras lo pendiente, que el hilo de inferencia contesta con "shutdown"
+        for _ in motor_hilos:
+            cola.put((2, -1, None))  # tras lo pendiente, que los hilos de inferencia contesten con "shutdown"
         try:
             srv.close()
         except Exception:
@@ -2954,7 +4083,13 @@ def _model_fingerprint(folder: Path, onnx_path: Path) -> str:
 
 
 def onnx_hilos() -> int:
-    """Hilos de ONNX: como mucho la mitad de los nucleos y nunca mas de 4, para no congelar el equipo."""
+    """Hilos de ONNX: MEM_ONNX_THREADS si esta fijada; si no, como mucho la mitad de los nucleos y nunca mas de 4."""
+    raw = os.environ.get("MEM_ONNX_THREADS", "").strip()
+    if raw:
+        try:
+            return max(1, int(raw))
+        except ValueError:
+            pass
     return min(4, max(1, (os.cpu_count() or 4) // 2))
 
 
@@ -2962,10 +4097,533 @@ def onnx_hilos() -> int:
 # modulo (evaluar.py, federacion, varios proyectos), cada modelo se carga una sola vez en memoria.
 _ONNX_PROCESO: dict = sys.modules.setdefault("certeza_onnx_compartido", type(sys)("certeza_onnx_compartido")).__dict__ \
     .setdefault("sesiones", {})
+_TOK_PROCESO: dict = sys.modules["certeza_onnx_compartido"].__dict__.setdefault("tokenizers", {})
+import _thread as _tok_thread  # noqa: E402
+_TOK_LOCK = _tok_thread.allocate_lock()
+
+
+class _FastEnc:
+    __slots__ = ("ids", "attention_mask", "type_ids")
+
+    def __init__(self, ids: list[int], mask: list[int], tti: list[int]):
+        self.ids = ids
+        self.attention_mask = mask
+        self.type_ids = tti
+
+
+class _CompactUnigramTokenizer:
+    """Tokenizador SentencePiece Unigram Viterbi compacto (~35 MB y ~130 ms frente a ~265 MB y ~880 ms de HF
+    tokenizers), compartido entre embedder y reranker cuando comparten vocabulario (XLM-RoBERTa)."""
+
+    def __init__(self, vocab: dict[str, int], scores, max_piece_len: int,
+                 unk_id: int = 3, bos_id: int = 0, eos_id: int = 2, pad_id: int = 1, max_length: int = 160):
+        self.vocab = vocab
+        self.scores = scores
+        self.max_piece_len = max_piece_len
+        self.unk_id = unk_id
+        self.bos_id = bos_id
+        self.eos_id = eos_id
+        self.pad_id = pad_id
+        self.max_length = max_length
+        min_s = min((s for s in scores if s < 0.0), default=-15.0)
+        self.unk_score = min_s - 10.0
+        self._word_cache: dict[str, list[int]] = {}
+
+    def enable_truncation(self, max_length: int = 160) -> None:
+        self.max_length = max_length
+
+    def enable_padding(self, pad_id: int = 1, pad_token: str = "<pad>") -> None:
+        self.pad_id = pad_id
+
+    def token_to_id(self, tok: str):
+        return self.vocab.get(tok)
+
+    def _encode_word(self, word: str) -> list[int]:
+        cached = self._word_cache.get(word)
+        if cached is not None:
+            return cached
+        s = "\u2581" + word
+        n = len(s)
+        vocab = self.vocab
+        scores = self.scores
+        max_l = self.max_piece_len
+        unk_id = self.unk_id
+        unk_score = self.unk_score
+        best_score = [-1e30] * (n + 1)
+        best_prev = [0] * (n + 1)
+        best_id = [unk_id] * (n + 1)
+        best_score[0] = 0.0
+        for i in range(n):
+            base = best_score[i]
+            if base <= -1e29:
+                continue
+            end_lim = n if i + max_l > n else i + max_l
+            matched = False
+            for j in range(i + 1, end_lim + 1):
+                tid = vocab.get(s[i:j])
+                if tid is not None:
+                    sc = base + scores[tid]
+                    if sc > best_score[j]:
+                        best_score[j] = sc
+                        best_prev[j] = i
+                        best_id[j] = tid
+                    if j == i + 1:
+                        matched = True
+            if not matched:
+                sc = base + unk_score
+                if sc > best_score[i + 1]:
+                    best_score[i + 1] = sc
+                    best_prev[i + 1] = i
+                    best_id[i + 1] = unk_id
+        rev: list[int] = []
+        pos = n
+        while pos > 0:
+            tid = best_id[pos]
+            if tid != unk_id or not rev or rev[-1] != unk_id:
+                rev.append(tid)
+            pos = best_prev[pos]
+        rev.reverse()
+        if len(self._word_cache) < 8192:
+            self._word_cache[word] = rev
+        return rev
+
+    def _encode_text(self, text: str) -> list[int]:
+        if not text:
+            return []
+        if not text.isascii():
+            import unicodedata
+
+            text = unicodedata.normalize("NFKC", text)
+        ids: list[int] = []
+        for w in text.split():
+            ids.extend(self._encode_word(w))
+        return ids
+
+    def encode(self, a: str, b: str | None = None) -> _FastEnc:
+        ia = self._encode_text(a)
+        if b is None:
+            lim = self.max_length - 2
+            if len(ia) > lim:
+                ia = ia[:lim]
+            ids = [self.bos_id] + ia + [self.eos_id]
+        else:
+            ib = self._encode_text(b)
+            lim = self.max_length - 4
+            excess = len(ia) + len(ib) - lim
+            if excess > 0:
+                la, lb = len(ia), len(ib)
+                while excess > 0:
+                    if la > lb:
+                        la -= 1
+                    else:
+                        lb -= 1
+                    excess -= 1
+                ia = ia[:la]
+                ib = ib[:lb]
+            ids = [self.bos_id] + ia + [self.eos_id, self.eos_id] + ib + [self.eos_id]
+        n = len(ids)
+        return _FastEnc(ids, [1] * n, [0] * n)
+
+    def encode_batch(self, items) -> list[_FastEnc]:
+        encs = [self.encode(*x) if isinstance(x, tuple) else self.encode(x) for x in items]
+        if len(encs) <= 1:
+            return encs
+        ml = max(len(e.ids) for e in encs)
+        for e in encs:
+            pad = ml - len(e.ids)
+            if pad > 0:
+                e.ids = e.ids + [self.pad_id] * pad
+                e.attention_mask = e.attention_mask + [0] * pad
+                e.type_ids = e.type_ids + [0] * pad
+        return encs
+
+
+def _es_unigram_xlmr(data: dict) -> tuple[int, int, int, int] | None:
+    """Devuelve (unk_id, bos_id, eos_id, pad_id) si tokenizer.json es Unigram XLM-R estandar; si no, None."""
+    mod = data.get("model") or {}
+    if mod.get("type") != "Unigram" or mod.get("byte_fallback"):
+        return None
+    pre = data.get("pre_tokenizer") or {}
+    pts = pre.get("pretokenizers") if pre.get("type") == "Sequence" else [pre]
+    if not (isinstance(pts, list) and len(pts) == 2 and pts[0].get("type") == "WhitespaceSplit"
+            and pts[1].get("type") == "Metaspace" and pts[1].get("replacement") == "\u2581"
+            and pts[1].get("prepend_scheme", "always") == "always"):
+        return None
+    pp = data.get("post_processor") or {}
+    if pp.get("type") != "TemplateProcessing":
+        return None
+    single = pp.get("single") or []
+    pair = pp.get("pair") or []
+    if len(single) != 3 or len(pair) != 6:
+        return None
+    if not (single[0].get("SpecialToken", {}).get("id") == "<s>" and single[2].get("SpecialToken", {}).get("id") == "</s>"
+            and pair[0].get("SpecialToken", {}).get("id") == "<s>" and pair[2].get("SpecialToken", {}).get("id") == "</s>"
+            and pair[3].get("SpecialToken", {}).get("id") == "</s>" and pair[5].get("SpecialToken", {}).get("id") == "</s>"):
+        return None
+    sp = pp.get("special_tokens") or {}
+    bos_ids = (sp.get("<s>") or {}).get("ids") or []
+    eos_ids = (sp.get("</s>") or {}).get("ids") or []
+    if not bos_ids or not eos_ids:
+        return None
+    unk_id = int(mod.get("unk_id", 3))
+    vlist = mod.get("vocab") or []
+    pad_id = next((i for i, (p, _) in enumerate(vlist[:32]) if p == "<pad>"), 1)
+    return unk_id, int(bos_ids[0]), int(eos_ids[0]), pad_id
+
+
+def _load_tokenizer(tok_p: Path, max_length: int = 160):
+    """Carga tokenizador compacto compartido para modelos Unigram XLM-R (con cache binaria en .tok-cache);
+    cualquier otro tipo cae limpiamente a `tokenizers.Tokenizer.from_file`. Embedder (160) y reranker (128)
+    comparten el mismo diccionario vocab/scores en memoria sin duplicar RAM."""
+    import array
+    import marshal
+
+    st = tok_p.stat()
+    cache_dir = MODELS_DIR / ".tok-cache"
+    ref_p = cache_dir / f"{tok_p.parent.name}-{st.st_size}-{st.st_mtime_ns}.ref"
+    if os.environ.get("MEM_NO_FAST_TOK") != "1":
+        with _TOK_LOCK:
+            try:
+                vid = ref_p.read_text(encoding="utf-8").strip() if ref_p.is_file() else ""
+                if vid == "FALLBACK":
+                    vid = ""
+                elif vid:
+                    ck = (vid, max_length)
+                    if ck in _TOK_PROCESO:
+                        return _TOK_PROCESO[ck]
+                    base_k = ("_base", vid)
+                    if base_k in _TOK_PROCESO:
+                        vmap, scores, max_l, unk_id, bos_id, eos_id, pad_id = _TOK_PROCESO[base_k]
+                        tok = _CompactUnigramTokenizer(vmap, scores, max_l, unk_id, bos_id, eos_id, pad_id, max_length)
+                        _TOK_PROCESO[ck] = tok
+                        return tok
+                    bin_p = cache_dir / f"{vid}.bin"
+                    if bin_p.is_file():
+                        vmap, sc_bytes, max_l, unk_id, bos_id, eos_id, pad_id = marshal.loads(bin_p.read_bytes())
+                        scores = array.array("f")
+                        scores.frombytes(sc_bytes)
+                        _TOK_PROCESO[base_k] = (vmap, scores, max_l, unk_id, bos_id, eos_id, pad_id)
+                        tok = _CompactUnigramTokenizer(vmap, scores, max_l, unk_id, bos_id, eos_id, pad_id, max_length)
+                        _TOK_PROCESO[ck] = tok
+                        return tok
+                if not ref_p.is_file():
+                    data = json.loads(tok_p.read_text(encoding="utf-8"))
+                    meta_u = _es_unigram_xlmr(data)
+                    cache_dir.mkdir(parents=True, exist_ok=True)
+                    if meta_u is None:
+                        ref_p.write_text("FALLBACK", encoding="utf-8")
+                    else:
+                        import hashlib
+
+                        unk_id, bos_id, eos_id, pad_id = meta_u
+                        vlist = data["model"]["vocab"]
+                        vmap = {piece: idx for idx, (piece, _sc) in enumerate(vlist)}
+                        scores = array.array("f", (float(sc) for _p, sc in vlist))
+                        max_l = max((len(p) for p in vmap), default=1)
+                        sc_bytes = scores.tobytes()
+                        payload = marshal.dumps((vmap, sc_bytes, max_l, unk_id, bos_id, eos_id, pad_id))
+                        vid = hashlib.sha256(payload).hexdigest()[:16]
+                        bin_p = cache_dir / f"{vid}.bin"
+                        if not bin_p.is_file():
+                            tmp_b = bin_p.with_name(f".{bin_p.name}.{os.getpid()}.tmp")
+                            tmp_b.write_bytes(payload)
+                            _replace_retry(tmp_b, bin_p)
+                        tmp_r = ref_p.with_name(f".{ref_p.name}.{os.getpid()}.tmp")
+                        tmp_r.write_text(vid, encoding="utf-8")
+                        _replace_retry(tmp_r, ref_p)
+                        base_k = ("_base", vid)
+                        _TOK_PROCESO.setdefault(base_k, (vmap, scores, max_l, unk_id, bos_id, eos_id, pad_id))
+                        vmap, scores, max_l, unk_id, bos_id, eos_id, pad_id = _TOK_PROCESO[base_k]
+                        ck = (vid, max_length)
+                        tok = _TOK_PROCESO.get(ck) or _CompactUnigramTokenizer(
+                            vmap, scores, max_l, unk_id, bos_id, eos_id, pad_id, max_length)
+                        _TOK_PROCESO[ck] = tok
+                        return tok
+            except Exception:
+                pass
+    from tokenizers import Tokenizer  # type: ignore
+
+    tok = Tokenizer.from_file(str(tok_p))
+    tok.enable_truncation(max_length=max_length)
+    pad_id = tok.token_to_id("<pad>")
+    tok.enable_padding(pad_id=1 if pad_id is None else pad_id, pad_token="<pad>")
+    return tok
+
+
+def _pb_varint(v: int) -> bytes:
+    out = bytearray()
+    while True:
+        b = v & 0x7F
+        v >>= 7
+        if v:
+            out.append(b | 0x80)
+        else:
+            out.append(b)
+            return bytes(out)
+
+
+def _pb_ld(field: int, payload: bytes) -> bytes:
+    return _pb_varint((field << 3) | 2) + _pb_varint(len(payload)) + payload
+
+
+def _pb_kv(k: str, v: str) -> bytes:
+    return _pb_ld(1, k.encode("utf-8")) + _pb_ld(2, v.encode("utf-8"))
+
+
+def _pb_iter(buf, start: int = 0, end: int | None = None):
+    if end is None:
+        end = len(buf)
+    pos = start
+    while pos < end:
+        fs = pos
+        tag = shift = 0
+        while True:
+            b = buf[pos]
+            pos += 1
+            tag |= (b & 0x7F) << shift
+            if not (b & 0x80):
+                break
+            shift += 7
+        f, w = tag >> 3, tag & 7
+        if w == 0:
+            val = shift = 0
+            while True:
+                b = buf[pos]
+                pos += 1
+                val |= (b & 0x7F) << shift
+                if not (b & 0x80):
+                    break
+                shift += 7
+            yield f, w, fs, pos, val
+        elif w == 1:
+            pos += 8
+            yield f, w, fs, pos, None
+        elif w == 2:
+            ln = shift = 0
+            while True:
+                b = buf[pos]
+                pos += 1
+                ln |= (b & 0x7F) << shift
+                if not (b & 0x80):
+                    break
+                shift += 7
+            ep = pos + ln
+            yield f, w, fs, ep, (pos, ep)
+            pos = ep
+        elif w == 5:
+            pos += 4
+            yield f, w, fs, pos, None
+        else:
+            raise ValueError(f"protobuf wire invalido: {w}")
+
+
+def _indexar_tensores_onnx(orig_p: Path, min_bytes: int = 65536) -> dict[tuple[bytes, int], int]:
+    """Indexa los tensores raw_data >= min_bytes de un ONNX original por (sha256, len) -> offset."""
+    import hashlib
+
+    raw = orig_p.read_bytes()
+    mv = memoryview(raw)
+    idx: dict[tuple[bytes, int], int] = {}
+    for f, w, _fs, _fe, v in _pb_iter(mv, 0, len(mv)):
+        if f == 7 and w == 2:
+            for gf, gw, _gfs, _gfe, gv in _pb_iter(mv, v[0], v[1]):
+                if gf == 5 and gw == 2:
+                    for tf, tw, _tfs, _tfe, tv in _pb_iter(mv, gv[0], gv[1]):
+                        if tf == 9 and tw == 2 and (tv[1] - tv[0]) >= min_bytes:
+                            ln = tv[1] - tv[0]
+                            idx[(hashlib.sha256(mv[tv[0]:tv[1]]).digest(), ln)] = tv[0]
+    return idx
+
+
+def _externalize_onnx(src: Path, dst_onnx: Path, min_bytes: int = 65536,
+                      orig_onnx: Path | None = None, orig_loc: str = "") -> bool:
+    """Convierte un grafo ONNX optimizado a External Data (mmap en ORT, salida bit-exacta).
+    Si se pasan `orig_onnx` y `orig_loc`, cualquier tensor identico byte-a-byte al modelo original
+    se referencia directamente en `orig_loc` por (offset, length) sin duplicar ningun byte en disco."""
+    import hashlib
+
+    data = src.read_bytes()
+    mv = memoryview(data)
+    orig_idx = _indexar_tensores_onnx(orig_onnx, min_bytes) if (orig_onnx and orig_loc and orig_onnx.is_file()) else {}
+    ext_name = dst_onnx.name + ".data"
+    ext_path = dst_onnx.with_name(ext_name)
+    tmp_onnx = dst_onnx.with_name(f".{dst_onnx.name}.{os.getpid()}.tmp")
+    tmp_data = dst_onnx.with_name(f".{ext_name}.{os.getpid()}.tmp")
+    chunks: list = []
+    offset = 0
+    n_ext = 0
+
+    def _rw_tensor(ts: int, te: int) -> bytes:
+        nonlocal offset, n_ext
+        raw_span = None
+        is_ext = False
+        for f, w, _fs, _fe, v in _pb_iter(mv, ts, te):
+            if f == 9 and w == 2:
+                raw_span = v
+            elif f == 14 and w == 0 and v == 1:
+                is_ext = True
+        if is_ext or raw_span is None or (raw_span[1] - raw_span[0]) < min_bytes:
+            return bytes(mv[ts:te])
+        ln = raw_span[1] - raw_span[0]
+        loc = ext_name
+        off = -1
+        if orig_idx:
+            h = hashlib.sha256(mv[raw_span[0]:raw_span[1]]).digest()
+            hit = orig_idx.get((h, ln))
+            if hit is not None:
+                loc = orig_loc
+                off = hit
+        if off < 0:
+            pad = (-offset) & 4095
+            if pad:
+                chunks.append(b"\x00" * pad)
+                offset += pad
+            off = offset
+            chunks.append(mv[raw_span[0]:raw_span[1]])
+            offset += ln
+        n_ext += 1
+        out = bytearray()
+        for f, _w, fs, fe, _v in _pb_iter(mv, ts, te):
+            if f not in (9, 13, 14):
+                out.extend(mv[fs:fe])
+        out.extend(_pb_varint((14 << 3) | 0) + _pb_varint(1))
+        out.extend(_pb_ld(13, _pb_kv("location", loc)))
+        out.extend(_pb_ld(13, _pb_kv("offset", str(off))))
+        out.extend(_pb_ld(13, _pb_kv("length", str(ln))))
+        return bytes(out)
+
+    model_out = bytearray()
+    for f, w, fs, fe, v in _pb_iter(mv, 0, len(mv)):
+        if f == 7 and w == 2:
+            g_out = bytearray()
+            for gf, gw, gfs, gfe, gv in _pb_iter(mv, v[0], v[1]):
+                if gf == 5 and gw == 2:
+                    g_out.extend(_pb_ld(5, _rw_tensor(gv[0], gv[1])))
+                else:
+                    g_out.extend(mv[gfs:gfe])
+            model_out.extend(_pb_ld(7, bytes(g_out)))
+        else:
+            model_out.extend(mv[fs:fe])
+    if not n_ext:
+        return False
+    try:
+        dst_onnx.parent.mkdir(parents=True, exist_ok=True)
+        if chunks:
+            with open(tmp_data, "wb") as fh:
+                for ch in chunks:
+                    fh.write(ch)
+            _replace_retry(tmp_data, ext_path)
+        else:
+            ext_path.unlink(missing_ok=True)
+        tmp_onnx.write_bytes(model_out)
+        _replace_retry(tmp_onnx, dst_onnx)
+        return True
+    except Exception:
+        tmp_data.unlink(missing_ok=True)
+        tmp_onnx.unlink(missing_ok=True)
+        return False
+
+
+_OPT_GC_HECHO = False
+
+
+def _opt_onnx_path(mod_p: Path, ort_ver: str) -> Path | None:
+    """Ruta en MODELS_DIR del grafo pre-optimizado zero-copy (.opt-<tag>.zc.onnx, 0.0 diff).
+    Vive en MODELS_DIR para referenciar <modelo>/<rel> hacia abajo sin '..' ni duplicar pesos."""
+    if os.environ.get("MEM_NO_OPT_CACHE") == "1":
+        return None
+    try:
+        st = mod_p.stat()
+        rel_dir = mod_p.relative_to(MODELS_DIR).parts[0]
+        tag = re.sub(r"[^A-Za-z0-9_.-]+", "_", f"{rel_dir}-{ort_ver}-{st.st_size}-{st.st_mtime_ns}")
+        return MODELS_DIR / f".opt-cache-{tag}.zc.onnx"
+    except (OSError, ValueError):
+        return None
+
+
+def _limpiar_opt_cache(ort_ver: str) -> None:
+    """GC seguro de artefactos obsoletos en .opt-cache/ y .opt-*.zc.onnx viejos. Nunca toca modelos ni .tmp recientes."""
+    global _OPT_GC_HECHO
+    if _OPT_GC_HECHO or not MODELS_DIR.is_dir():
+        return
+    _OPT_GC_HECHO = True
+    ahora = time.time()
+    # 1. Limpiar .opt-cache/ legado (emb.opt.onnx, rer.opt.onnx y .ext.onnx[.data] ya sustituidos por zero-copy).
+    opt_dir = MODELS_DIR / ".opt-cache"
+    if opt_dir.is_dir():
+        try:
+            with os.scandir(opt_dir) as it:
+                for e in it:
+                    if not e.is_file():
+                        continue
+                    if e.name.endswith(".tmp"):
+                        try:
+                            if ahora - e.stat().st_mtime < 300:
+                                continue
+                        except OSError:
+                            continue
+                    if e.name.endswith((".onnx", ".onnx.data", ".tmp")):
+                        try:
+                            os.unlink(e.path)
+                        except OSError:
+                            pass
+        except OSError:
+            pass
+    # 2. En MODELS_DIR, conservar solo los .opt-<tag>.zc.onnx[.data] de modelos presentes y ort_ver actual.
+    valid_prefixes: set[str] = set()
+    for table in (SEM_MODELS, RERANK_MODELS):
+        for spec in table:
+            mp = MODELS_DIR / spec[0] / spec[1]
+            p = _opt_onnx_path(mp, ort_ver) if mp.is_file() else None
+            if p is not None:
+                valid_prefixes.add(p.name)
+                valid_prefixes.add(p.name + ".data")
+    try:
+        with os.scandir(MODELS_DIR) as it:
+            for e in it:
+                if not e.is_file() or not e.name.startswith(".opt-"):
+                    continue
+                if e.name.endswith(".tmp"):
+                    try:
+                        if ahora - e.stat().st_mtime < 300:
+                            continue
+                    except OSError:
+                        continue
+                if e.name not in valid_prefixes and e.name.endswith((".zc.onnx", ".zc.onnx.data", ".tmp")):
+                    try:
+                        os.unlink(e.path)
+                    except OSError:
+                        pass
+    except OSError:
+        pass
+
+
+def _embed_hilos() -> int:
+    """Hilos para lotes del embedder: respeta MEM_ONNX_THREADS; en worker con intra_op=4 usa 6 hilos
+    (~58 tr/s en bulk y ~42 ms en 1 texto), en local usa onnx_hilos() (4) para mantener la RAM pico acotada."""
+    if os.environ.get("MEM_ONNX_THREADS", "").strip():
+        return onnx_hilos()
+    if os.environ.get("MEM_IS_WORKER") == "1":
+        nc = os.cpu_count() or 4
+        if nc >= 8:
+            return 6
+        return max(onnx_hilos(), nc // 2)
+    return onnx_hilos()
+
+
+def _rerank_hilos() -> int:
+    """Hilos para pares del reranker: respeta MEM_ONNX_THREADS; en worker con >= 10 nucleos usa 5 para que los
+    5 pares de fase 1 (RERANK_PODA_TOP + 1 ancla) corran en 1 sola oleada con 0.0 diff; en local usa onnx_hilos()."""
+    if os.environ.get("MEM_ONNX_THREADS", "").strip():
+        return onnx_hilos()
+    if os.environ.get("MEM_IS_WORKER") == "1" and (os.cpu_count() or 4) >= 10:
+        return 5
+    return onnx_hilos()
 
 
 def _load_onnx(folder: Path, onnx_rel: str, par: bool = False):
-    """`par` (reranker): sesion de 1 hilo; rerank_pairs puntua hasta onnx_hilos() pares a la vez (mismo tope)."""
+    """`par` (reranker): sesion de 1 hilo; rerank_pairs puntua hasta onnx_hilos() pares a la vez (mismo tope).
+    Con EMBED_PARALELO, el embedder tambien usa sesion de 1 hilo y paraleliza lotes con 0.0 diff exacto."""
     mod_p = folder / onnx_rel
     tok_p = folder / "tokenizer.json"
     if not (mod_p.exists() and tok_p.exists()):
@@ -2973,33 +4631,83 @@ def _load_onnx(folder: Path, onnx_rel: str, par: bool = False):
     key = str(mod_p.resolve())
     if key in _ONNX_PROCESO:
         return dict(_ONNX_PROCESO[key])  # copia: quien la recibe le anade sus umbrales
+    for _blas_var in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):
+        os.environ.setdefault(_blas_var, "1")
     import numpy as np  # type: ignore
     import onnxruntime as ort  # type: ignore
-    from tokenizers import Tokenizer  # type: ignore
 
-    tok = Tokenizer.from_file(str(tok_p))
-    tok.enable_truncation(max_length=160)
-    pad_id = tok.token_to_id("<pad>")
-    tok.enable_padding(pad_id=1 if pad_id is None else pad_id, pad_token="<pad>")
+    ort_ver = getattr(ort, "__version__", "0")
+    _limpiar_opt_cache(ort_ver)
+    tok = _load_tokenizer(tok_p, max_length=RERANK_MAX_LEN if par else 160)
     so = ort.SessionOptions()
-    so.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
-    so.intra_op_num_threads = 1 if par else onnx_hilos()
+    if par:
+        so.intra_op_num_threads = 1
+    elif EMBED_PARALELO:
+        # En worker con >=8 nucleos, intra_op=4 recorta ~20 ms en 1 texto manteniendo ~58 tr/s con 6 hilos;
+        # en local, intra_op=1 mantiene la RAM pico acotada.
+        if os.environ.get("MEM_IS_WORKER") == "1":
+            nc = os.cpu_count() or 4
+            so.intra_op_num_threads = 4 if nc >= 8 else (2 if onnx_hilos() >= 2 else 1)
+        else:
+            so.intra_op_num_threads = 1
+    else:
+        so.intra_op_num_threads = onnx_hilos()
     so.inter_op_num_threads = 1
     so.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
     # Sin arena: con textos de longitud variable la arena crece hasta el maximo visto y no devuelve memoria.
     so.enable_cpu_mem_arena = False
+    # Sin spin-wait en el pool de hilos: evita que los hilos de ONNX quemen CPU al 100 % esperando entre ops.
+    so.add_session_config_entry("session.intra_op.allow_spinning", "0")
+    so.add_session_config_entry("session.inter_op.allow_spinning", "0")
     if ORT_MEMORIA_ON:
         so.enable_mem_pattern = False  # idea 17
         so.add_session_config_entry("session.disable_prepacking", "1")
     so.log_severity_level = 3
-    sess = ort.InferenceSession(str(mod_p), sess_options=so, providers=["CPUExecutionProvider"])
+    opt_p = _opt_onnx_path(mod_p, ort_ver)
+    orig_loc = ""
+    if opt_p is not None:
+        try:
+            orig_loc = mod_p.relative_to(opt_p.parent).as_posix()
+        except ValueError:
+            orig_loc = ""
+    if opt_p is not None and opt_p.is_file():
+        so.graph_optimization_level = ort.GraphOptimizationLevel.ORT_DISABLE_ALL
+        try:
+            sess = ort.InferenceSession(str(opt_p), sess_options=so, providers=["CPUExecutionProvider"])
+        except Exception:
+            opt_p.unlink(missing_ok=True)
+            opt_p.with_name(opt_p.name + ".data").unlink(missing_ok=True)
+            so.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+            sess = ort.InferenceSession(str(mod_p), sess_options=so, providers=["CPUExecutionProvider"])
+    else:
+        so.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+        tmp_opt = None
+        if opt_p is not None:
+            try:
+                opt_p.parent.mkdir(parents=True, exist_ok=True)
+                tmp_opt = opt_p.with_name(f".{opt_p.name}.{os.getpid()}.raw.tmp")
+                so.optimized_model_filepath = str(tmp_opt)
+            except OSError:
+                tmp_opt = None
+        sess = ort.InferenceSession(str(mod_p), sess_options=so, providers=["CPUExecutionProvider"])
+        if tmp_opt is not None and tmp_opt.is_file() and opt_p is not None:
+            try:
+                if not opt_p.is_file():
+                    _externalize_onnx(tmp_opt, opt_p, orig_onnx=mod_p, orig_loc=orig_loc)
+            except Exception:
+                pass
+            finally:
+                tmp_opt.unlink(missing_ok=True)
     inputs = {i.name for i in sess.get_inputs()}
+    n_par = _rerank_hilos() if par else (_embed_hilos() if EMBED_PARALELO else 1)
     _ONNX_PROCESO[key] = {"np": np, "tok": tok, "sess": sess, "has_tti": "token_type_ids" in inputs, "path": mod_p,
-                          "par": onnx_hilos() if par else 1}
+                          "par": n_par}
     return dict(_ONNX_PROCESO[key])
 
 
 def _pick(cfg: dict, env: str, key: str, table: tuple, allow_idx: int | None) -> tuple | None:
+    if cfg.get("_sin_semantico"):
+        return None
     wanted = os.environ.get(env) or str(cfg.get(key) or "")
     if wanted.lower() in ("ninguno", "none", "off"):
         return None
@@ -3064,6 +4772,125 @@ def _anotar_carga(spec: tuple, ok: bool) -> None:
         pass
 
 
+class _PyScores(list):
+    """Lista de similitudes con .argmax() para evitar importar numpy en clientes ligeros."""
+
+    def argmax(self) -> int:
+        return max(range(len(self)), key=self.__getitem__) if self else 0
+
+
+class _PyVecs:
+    """Matriz ligera en Python puro (math.sumprod en C) cuando el cliente usa worker remoto sin numpy."""
+    __slots__ = ("_rows", "shape", "nbytes")
+
+    def __init__(self, rows: list):
+        self._rows = rows
+        cols = len(rows[0]) if rows else 1
+        self.shape = (len(rows), cols)
+        self.nbytes = len(rows) * cols * 4
+
+    def __len__(self) -> int:
+        return len(self._rows)
+
+    def __getitem__(self, i):
+        return self._rows[i]
+
+    def __iter__(self):
+        return iter(self._rows)
+
+    def tolist(self):
+        return self._rows
+
+    def __matmul__(self, qv) -> _PyScores:
+        sumprod = math.sumprod
+        return _PyScores(sumprod(r, qv) for r in self._rows)
+
+
+_VEC_Q8_MAGIC = b"Q8"
+
+
+def _pack_vec_bytes(v, np_mod=None) -> bytes:
+    """Codifica un vector normalizado en Q8 simetrico (2B magia + 4B escala f32 + dim int8 = 774 B) o float16."""
+    import struct
+
+    if SEM_VEC_Q8_ON:
+        if np_mod is not None:
+            arr = np_mod.asarray(v, dtype=np_mod.float32)
+            mx = float(np_mod.max(np_mod.abs(arr))) if arr.size else 0.0
+            scale = (mx / 127.0) if mx > 1e-12 else 1.0
+            q = np_mod.clip(np_mod.rint(arr / scale), -127, 127).astype(np_mod.int8)
+            return _VEC_Q8_MAGIC + struct.pack("<f", scale) + q.tobytes()
+        mx = max((abs(x) for x in v), default=0.0)
+        scale = (mx / 127.0) if mx > 1e-12 else 1.0
+        inv = 1.0 / scale
+        q_vals = [max(-127, min(127, int(round(x * inv)))) for x in v]
+        return _VEC_Q8_MAGIC + struct.pack(f"<f{len(q_vals)}b", scale, *q_vals)
+    if np_mod is not None:
+        return np_mod.asarray(v, dtype=np_mod.float16).tobytes()
+    return struct.pack(f"<{len(v)}e", *v)
+
+
+def _unpack_vec_np(blobs: list[bytes], np_mod):
+    """Decodifica blobs homogeneos o mixtos (Q8 int8+escala y float16 legado) a matriz float32."""
+    import struct
+
+    if all(len(b) > 6 and b[:2] == _VEC_Q8_MAGIC for b in blobs):
+        scales = np_mod.fromiter((struct.unpack_from("<f", b, 2)[0] for b in blobs),
+                                 dtype=np_mod.float32, count=len(blobs))
+        raw = b"".join(memoryview(b)[6:] for b in blobs)
+        dim = len(blobs[0]) - 6
+        mat = np_mod.frombuffer(raw, dtype=np_mod.int8).reshape(len(blobs), dim).astype(np_mod.float32)
+        mat *= scales[:, None]
+        return mat
+    if all(not (len(b) > 6 and b[:2] == _VEC_Q8_MAGIC) for b in blobs):
+        raw = b"".join(blobs)
+        dim = len(blobs[0]) // 2
+        return np_mod.frombuffer(raw, dtype=np_mod.float16).reshape(len(blobs), dim).astype(np_mod.float32)
+    out = []
+    for b in blobs:
+        if len(b) > 6 and b[:2] == _VEC_Q8_MAGIC:
+            sc = struct.unpack_from("<f", b, 2)[0]
+            out.append(np_mod.frombuffer(memoryview(b)[6:], dtype=np_mod.int8).astype(np_mod.float32) * sc)
+        else:
+            out.append(np_mod.frombuffer(b, dtype=np_mod.float16).astype(np_mod.float32))
+    return np_mod.vstack(out)
+
+
+class _FastVecMat:
+    """Desempaqueta vectores Q8 o float16 bajo demanda con struct+math.sumprod en C sin importar numpy."""
+    __slots__ = ("_blobs", "_rows", "_scales", "nbytes")
+
+    def __init__(self, blobs: list[bytes]):
+        self._blobs = blobs
+        self._rows: list[tuple] | None = None
+        self._scales: list[float] | None = None
+        self.nbytes = sum(len(b) for b in blobs)
+
+    def __matmul__(self, qv) -> _PyScores:
+        rows = self._rows
+        scales = self._scales
+        if rows is None:
+            import struct
+
+            unpack = struct.unpack
+            unpack_from = struct.unpack_from
+            rows = []
+            scales = []
+            for b in self._blobs:
+                if len(b) > 6 and b[:2] == _VEC_Q8_MAGIC:
+                    sc = unpack_from("<f", b, 2)[0]
+                    rows.append(unpack(f"<{len(b) - 6}b", memoryview(b)[6:]))
+                    scales.append(sc)
+                else:
+                    rows.append(unpack(f"<{len(b) // 2}e", b))
+                    scales.append(1.0)
+            self._rows = rows
+            self._scales = scales
+            self._blobs = []
+        sumprod = math.sumprod
+        return _PyScores(sumprod(r, qv) * sc for r, sc in zip(rows, scales))
+
+
 def get_semantic_ctx(cfg: dict | None = None) -> dict | None:
     cfg = cfg or {}
     if os.environ.get("MEM_NO_SEMANTIC") == "1":
@@ -3076,21 +4903,16 @@ def get_semantic_ctx(cfg: dict | None = None) -> dict | None:
         return _SEM_CACHE[key]
     (folder, rel, tag, pooling, qp, pp, cand, confirm, strong, solo, margin, solo_z, lic) = spec
     if _worker_enabled() and (MODELS_DIR / folder / rel).is_file() and (MODELS_DIR / folder / "tokenizer.json").is_file():
-        st = _ensure_worker()
+        st = _worker_fast_state()
         if st is not None:
-            try:
-                import numpy as np  # type: ignore
-
-                base = {
-                    "remote": True, "worker": st, "np": np, "name": folder, "rel": rel, "license": lic,
-                    "pooling": pooling, "q_prefix": qp, "p_prefix": pp, "cand_sim": cand, "confirm_sim": confirm,
-                    "strong_sim": strong, "solo_sim": solo, "solo_margin": margin, "solo_z": solo_z,
-                    "key": f"{tag}u@{_model_fingerprint(MODELS_DIR / folder, MODELS_DIR / folder / rel)}",
-                }
-                _SEM_CACHE[key] = base
-                return base
-            except Exception:
-                pass
+            base = {
+                "remote": True, "worker": st, "np": None, "name": folder, "rel": rel, "license": lic,
+                "pooling": pooling, "q_prefix": qp, "p_prefix": pp, "cand_sim": cand, "confirm_sim": confirm,
+                "strong_sim": strong, "solo_sim": solo, "solo_margin": margin, "solo_z": solo_z,
+                "key": f"{tag}u@{_model_fingerprint(MODELS_DIR / folder, MODELS_DIR / folder / rel)}",
+            }
+            _SEM_CACHE[key] = base
+            return base
     if _no_local_onnx():
         return None  # sin cachear: la siguiente consulta vuelve a probar el trabajador
     try:
@@ -3133,7 +4955,7 @@ def get_reranker_ctx(cfg: dict | None = None) -> dict | None:
     if key in _SEM_CACHE:
         return _SEM_CACHE[key]
     if _worker_enabled() and (MODELS_DIR / spec[0] / spec[1]).is_file() and (MODELS_DIR / spec[0] / "tokenizer.json").is_file():
-        st = _ensure_worker()
+        st = _worker_fast_state()
         if st is not None:
             base = {
                 "remote": True, "worker": st, "name": spec[0], "rel": spec[1],
@@ -3172,40 +4994,98 @@ def _perfilado(fn, clave: str):
     return envuelta
 
 
-def embed_texts(ctx: dict, texts: list[str], batch_size: int = 1):
+def embed_texts(ctx: dict, texts: list[str], batch_size: int = 1, preload: tuple[str, str] | None = None):
     """Un texto por llamada: los modelos INT8 cuantizan sobre todo el lote y el vector de un texto
-    cambiaria segun con cuales vaya. Uno a uno es determinista."""
-    np = ctx["np"]
+    cambiaria segun con cuales vaya. Uno a uno es determinista. Deduplica textos repetidos y paraleliza
+    lotes en hilos con sesion intra_op=1 (0.0 diff exacto)."""
+    np = ctx.get("np")
     if not texts:
-        return np.zeros((0, 1), dtype=np.float32)
+        return np.zeros((0, 1), dtype=np.float32) if np is not None else _PyVecs([])
+    # Deduplicacion exacta (0.0 diff): textos repetidos se vectorizan una sola vez.
+    inv_idx: list[int] | None = None
+    work_texts = texts
+    if len(texts) > 1:
+        pos_map: dict[str, int] = {}
+        uniq: list[str] = []
+        inv: list[int] = []
+        for t in texts:
+            j = pos_map.get(t)
+            if j is None:
+                j = len(uniq)
+                pos_map[t] = j
+                uniq.append(t)
+            inv.append(j)
+        if len(uniq) < len(texts):
+            work_texts = uniq
+            inv_idx = inv
     if ctx.get("remote"):
-        resp = _remote_call(ctx, {"op": "embed", "model": ctx["name"], "rel": ctx["rel"],
-                                  "pooling": ctx["pooling"], "texts": texts, "batch_size": batch_size})
+        req_p: dict = {"op": "embed", "model": ctx["name"], "rel": ctx["rel"],
+                       "pooling": ctx["pooling"], "texts": work_texts, "batch_size": batch_size}
+        if preload:
+            req_p["preload"] = list(preload)
+        resp = _remote_call(ctx, req_p)
         if resp:
-            return np.array(resp["vectors"], dtype=np.float32)
+            vecs = resp["vectors"]
+            if inv_idx is not None:
+                vecs = [vecs[i] for i in inv_idx]
+            return np.array(vecs, dtype=np.float32) if np is not None else _PyVecs(vecs)
         # Fallback transparente en proceso si el worker fallo y no vuelve (fuera del perfil MCP)
         local = _load_onnx(MODELS_DIR / ctx["name"], ctx["rel"])
         if local is None:
             raise SemanticUnavailable("modelo no disponible")
         ctx.update(local)
         ctx["remote"] = False
-    out = []
-    for i in range(0, len(texts), batch_size):
-        encs = ctx["tok"].encode_batch(texts[i:i + batch_size])
-        ids = np.array([e.ids for e in encs], dtype=np.int64)
-        mask = np.array([e.attention_mask for e in encs], dtype=np.int64)
+        np = ctx["np"]
+    has_tti = ctx["has_tti"]
+    pooling = ctx["pooling"]
+    sess = ctx["sess"]
+    tok = ctx["tok"]
+
+    def _run_one(text: str):
+        e = tok.encode(text)
+        ids = np.array([e.ids], dtype=np.int64)
+        mask = np.array([e.attention_mask], dtype=np.int64)
         feed = {"input_ids": ids, "attention_mask": mask}
-        if ctx["has_tti"]:
+        if has_tti:
             feed["token_type_ids"] = np.zeros_like(ids)
-        outs = ctx["sess"].run(None, feed)
-        if ctx["pooling"] == "sent":
+        outs = sess.run(None, feed)
+        if pooling == "sent":
             pooled = outs[1] if (len(outs) > 1 and outs[1].ndim == 2) else outs[0][:, 0, :]
         else:
             m = mask[..., None].astype(np.float32)
             pooled = (outs[0] * m).sum(axis=1) / np.clip(m.sum(axis=1), 1e-9, None)
         norms = np.linalg.norm(pooled, axis=1, keepdims=True)
-        out.append((pooled / np.clip(norms, 1e-9, None)).astype(np.float32))
-    return np.vstack(out) if out else np.zeros((0, 1), dtype=np.float32)
+        return (pooled / np.clip(norms, 1e-9, None)).astype(np.float32)[0]
+
+    par = min(ctx.get("par", 1), len(work_texts))
+    if batch_size == 1 and par > 1 and len(work_texts) > 1:
+        # Planificacion LPT (mas largos primero) sobre sesion de 1 hilo: 0.0 diff exacto.
+        order = sorted(range(len(work_texts)), key=lambda i: -len(work_texts[i]))
+        vecs_ord = list(_pool_embed(par).map(_run_one, [work_texts[i] for i in order]))
+        mat = np.empty((len(work_texts), vecs_ord[0].shape[0]), dtype=np.float32)
+        for i_orig, v in zip(order, vecs_ord):
+            mat[i_orig] = v
+    elif batch_size == 1:
+        mat = np.vstack([_run_one(t) for t in work_texts])
+    else:
+        out = []
+        for i in range(0, len(work_texts), batch_size):
+            encs = tok.encode_batch(work_texts[i:i + batch_size])
+            ids = np.array([e.ids for e in encs], dtype=np.int64)
+            mask = np.array([e.attention_mask for e in encs], dtype=np.int64)
+            feed = {"input_ids": ids, "attention_mask": mask}
+            if has_tti:
+                feed["token_type_ids"] = np.zeros_like(ids)
+            outs = sess.run(None, feed)
+            if pooling == "sent":
+                pooled = outs[1] if (len(outs) > 1 and outs[1].ndim == 2) else outs[0][:, 0, :]
+            else:
+                m = mask[..., None].astype(np.float32)
+                pooled = (outs[0] * m).sum(axis=1) / np.clip(m.sum(axis=1), 1e-9, None)
+            norms = np.linalg.norm(pooled, axis=1, keepdims=True)
+            out.append((pooled / np.clip(norms, 1e-9, None)).astype(np.float32))
+        mat = np.vstack(out) if out else np.zeros((0, 1), dtype=np.float32)
+    return mat[inv_idx] if inv_idx is not None else mat
 
 
 def rerank_pairs(ctx: dict, pairs: list[tuple[str, str]]) -> list[float]:
@@ -3259,11 +5139,18 @@ def _rerank_pairs(ctx: dict, pairs: list[tuple[str, str]]) -> list[float]:
     par = min(ctx.get("par", 1), len(feeds))
     if par > 1:
         # Cada par se puntua solo (mismo calculo que en serie: determinista); ONNX suelta el GIL al ejecutar.
-        return list(_pool_rerank(par).map(nota, feeds))
+        # Planificacion LPT (mas largos primero): minimiza el tiempo total del lote en paralelo con 0.0 diff.
+        order = sorted(range(len(feeds)), key=lambda i: -feeds[i]["input_ids"].shape[1])
+        scores_ord = list(_pool_rerank(par).map(nota, [feeds[i] for i in order]))
+        out = [0.0] * len(feeds)
+        for idx_i, sc in zip(order, scores_ord):
+            out[idx_i] = sc
+        return out
     return [nota(f) for f in feeds]
 
 
 _POOL_RERANK: dict = {}
+_POOL_EMBED: dict = {}
 
 
 def _pool_rerank(n: int):
@@ -3272,6 +5159,36 @@ def _pool_rerank(n: int):
 
         _POOL_RERANK[n] = ThreadPoolExecutor(max_workers=n, thread_name_prefix="certeza-rerank")
     return _POOL_RERANK[n]
+
+
+def _pool_embed(n: int):
+    if n not in _POOL_EMBED:
+        from concurrent.futures import ThreadPoolExecutor
+
+        _POOL_EMBED[n] = ThreadPoolExecutor(max_workers=n, thread_name_prefix="certeza-embed")
+    return _POOL_EMBED[n]
+
+
+def _embed_texts_packed(ctx: dict, texts: list[str]) -> list[bytes]:
+    """Devuelve blobs Q8/f16 listos para SQLite. En modo remoto usa IPC binario compacto (vecs_b64)
+    cuando el worker lo soporta, evitando JSON de floats y struct.pack en Python puro."""
+    if not texts:
+        return []
+    if ctx.get("remote") and SEM_VEC_Q8_ON:
+        resp = _remote_call(ctx, {"op": "embed", "model": ctx["name"], "rel": ctx["rel"],
+                                  "pooling": ctx["pooling"], "texts": texts, "batch_size": 1, "fmt": "q8"})
+        if resp and isinstance(resp.get("vecs_b64"), str) and int(resp.get("stride", 0)) > 6:
+            import base64
+
+            raw = base64.b64decode(resp["vecs_b64"])
+            stride = int(resp["stride"])
+            if len(raw) == len(texts) * stride:
+                return [raw[i * stride:(i + 1) * stride] for i in range(len(texts))]
+        if resp and "vectors" in resp:
+            return [_pack_vec_bytes(v, None) for v in resp["vectors"]]
+    vecs = embed_texts(ctx, texts)
+    np = ctx.get("np")
+    return [_pack_vec_bytes(v, np) for v in vecs]
 
 
 embed_texts = _perfilado(embed_texts, "emb")
@@ -3322,49 +5239,219 @@ def _vectores_pendientes(conn: sqlite3.Connection, key: str) -> int:
     return conn.execute(f"SELECT COUNT(*) {_SQL_PENDIENTES}", (key,)).fetchone()[0]
 
 
-def _ensure_vectors(conn: sqlite3.Connection, sem: dict) -> int:
-    key = _vec_key(sem)
-    stale = conn.execute(
-        f"SELECT d.id, d.title, d.description, d.section, d.body, d.sem_hash {_SQL_PENDIENTES}", (key,)
-    ).fetchall()
-    if not stale:
+_VEC_LOCK_TIMEOUT_DEFAULT = 10.0
+_VEC_BUILD_LOCKS: dict = {}
+
+
+def _vec_lock_timeout() -> float:
+    raw = os.environ.get("MEM_VEC_LOCK_TIMEOUT", "").strip()
+    try:
+        return max(0.0, float(raw)) if raw else _VEC_LOCK_TIMEOUT_DEFAULT
+    except ValueError:
+        return _VEC_LOCK_TIMEOUT_DEFAULT
+
+
+def _db_vec_lock_path(conn: sqlite3.Connection) -> Path | None:
+    try:
+        for _, name, fpath in conn.execute("PRAGMA database_list").fetchall():
+            if name == "main" and fpath:
+                return Path(fpath).with_name("vectores.lock")
+    except sqlite3.DatabaseError:
+        pass
+    return None
+
+
+def _vec_build_lock(clave: str):
+    import _thread
+
+    with _VEC_LOCK:
+        lk = _VEC_BUILD_LOCKS.get(clave)
+        if lk is None:
+            lk = _thread.allocate_lock()
+            _VEC_BUILD_LOCKS[clave] = lk
+        return lk
+
+
+def _compactar_vectores_q8(conn: sqlite3.Connection, np_mod=None) -> int:
+    """Migra blobs float16 antiguos a Q8 in-place (~15 ms, 0 llamadas ONNX) y compacta la BD si libera espacio."""
+    if not SEM_VEC_Q8_ON:
         return 0
-    np = sem["np"]
-    conn.execute("DELETE FROM docs_vec WHERE substr(text_hash, 1, ?) != ?", (len(key) + 1, key + ":"))
-    # Por lotes de ~64 trozos, cada uno en su transaccion: si el primer indexado de un proyecto grande se
-    # corta (tiempo maximo del agente), lo ya calculado queda guardado y la siguiente consulta sigue.
-    batch: list[tuple] = []
-
-    def flush() -> None:
-        if not batch:
-            return
-        vecs = embed_texts(sem, [sem["p_prefix"] + t for _, _, _, t in batch])
-        ids = sorted({b[0] for b in batch})
-        conn.execute("BEGIN IMMEDIATE")
+    row = conn.execute("SELECT value FROM meta WHERE key = 'vec_fmt'").fetchone()
+    if row and row[0] == "q8":
+        return 0
+    legacy = conn.execute(
+        "SELECT id, ord, text_hash, vec FROM docs_vec WHERE substr(vec, 1, 2) != ? AND length(vec) >= 128",
+        (_VEC_Q8_MAGIC,),
+    ).fetchall()
+    if not legacy:
         try:
-            conn.executemany("DELETE FROM docs_vec WHERE id = ?", [(i,) for i in ids])
-            conn.executemany("INSERT INTO docs_vec (id, ord, text_hash, vec) VALUES (?,?,?,?)",
-                             [(b[0], b[1], b[2], np.asarray(v, dtype=np.float16).tobytes()) for b, v in zip(batch, vecs)])
-            conn.execute("COMMIT")
-        except BaseException:
-            conn.execute("ROLLBACK")
-            raise
-        batch.clear()
+            conn.execute("INSERT OR REPLACE INTO meta VALUES ('vec_fmt', 'q8')")
+        except sqlite3.DatabaseError:
+            pass
+        return 0
+    import struct
 
-    for r in stale:
-        texts = chunk_texts(r[1], r[2], r[3], r[4]) or [r[1] or r[0]]
-        if len(batch) + len(texts) > 64:
+    updates = []
+    for rid, ord_, th, blob in legacy:
+        if np_mod is not None:
+            arr = np_mod.frombuffer(blob, dtype=np_mod.float16).astype(np_mod.float32)
+            q8 = _pack_vec_bytes(arr, np_mod)
+        else:
+            vals = struct.unpack(f"<{len(blob) // 2}e", blob)
+            q8 = _pack_vec_bytes(vals, None)
+        updates.append((rid, ord_, th, q8))
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        # Recrear docs_vec como WITHOUT ROWID si era tabla vieja con rowid y volcar filas Q8 compactas.
+        sql_tbl = (conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='docs_vec'").fetchone() or [""])[0]
+        if "WITHOUT ROWID" not in (sql_tbl or "").upper():
+            otras = conn.execute(
+                "SELECT id, ord, text_hash, vec FROM docs_vec WHERE substr(vec, 1, 2) = ? OR length(vec) < 128",
+                (_VEC_Q8_MAGIC,),
+            ).fetchall()
+            conn.execute("DROP TABLE docs_vec")
+            for stmt in _VEC_SCHEMA:
+                conn.execute(stmt)
+            conn.executemany("INSERT INTO docs_vec (id, ord, text_hash, vec) VALUES (?,?,?,?)", otras + updates)
+        else:
+            conn.executemany("UPDATE docs_vec SET vec = ? WHERE id = ? AND ord = ?",
+                             [(q8, rid, ord_) for rid, ord_, _th, q8 in updates])
+        conn.execute("INSERT OR REPLACE INTO meta VALUES ('vec_fmt', 'q8')")
+        conn.execute("COMMIT")
+    except BaseException:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+    try:
+        conn.execute("VACUUM")
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    except sqlite3.DatabaseError:
+        pass
+    return len(updates)
+
+
+def _ensure_vectors(conn: sqlite3.Connection, sem: dict, candidate_ids: list[str] | None = None) -> int:
+    key = _vec_key(sem)
+    meta_vals = dict(conn.execute("SELECT key, value FROM meta WHERE key IN ('vec_fmt', 'vec_key', 'vec_gen', 'generation')").fetchall())
+    cur_gen = meta_vals.get("generation") or "0"
+    if SEM_VEC_Q8_ON and meta_vals.get("vec_fmt") != "q8":
+        lock_p = _db_vec_lock_path(conn)
+        clave_mem = str(lock_p.resolve(strict=False)) if lock_p is not None else f"mem:{id(conn)}"
+        with _vec_build_lock(clave_mem):
+            _compactar_vectores_q8(conn, sem.get("np"))
+        meta_vals["vec_fmt"] = "q8"
+    if not candidate_ids and meta_vals.get("vec_key") == key and meta_vals.get("vec_gen") == cur_gen:
+        return 0
+    # Camino rapido incremental: si el modelo ya coincidia y solo se tocaron unos pocos IDs,
+    # comprobamos unicamente esos IDs en vez de escanear toda la tabla docs_vec.
+    usar_cands = bool(candidate_ids and meta_vals.get("vec_key") == key)
+    if usar_cands:
+        marks = ",".join("?" * len(candidate_ids))
+        stale_pre = conn.execute(
+            f"SELECT d.id, d.title, d.description, d.section, d.body, d.sem_hash {_SQL_PENDIENTES} "
+            f"AND d.id IN ({marks})",
+            (key, *candidate_ids),
+        ).fetchall()
+        if not stale_pre:
+            try:
+                conn.execute("INSERT OR REPLACE INTO meta VALUES ('vec_gen', ?)", (cur_gen,))
+            except sqlite3.DatabaseError:
+                pass
+            return 0
+    elif not _vectores_pendientes(conn, key):
+        try:
+            conn.execute("INSERT OR REPLACE INTO meta VALUES ('vec_key', ?)", (key,))
+            conn.execute("INSERT OR REPLACE INTO meta VALUES ('vec_gen', ?)", (cur_gen,))
+        except sqlite3.DatabaseError:
+            pass
+        return 0
+    lock_p = _db_vec_lock_path(conn)
+    clave_mem = str(lock_p.resolve(strict=False)) if lock_p is not None else f"mem:{id(conn)}"
+    # Un solo indexador de vectores por base (hilos y procesos): si dos consultas llegan a la vez
+    # sobre un proyecto pendiente, la segunda espera y al re-comprobar encuentra 0 pendientes sin
+    # duplicar llamadas ONNX. Si el primero cae a mitad, el SO suelta el candado y el segundo retoma.
+    with _vec_build_lock(clave_mem):
+        flock: FileLock | None = None
+        if lock_p is not None:
+            try:
+                flock = FileLock(lock_p, timeout=_vec_lock_timeout())
+                if not flock.acquire():
+                    return 0
+            except OSError:
+                flock = None
+        try:
+            if usar_cands:
+                marks = ",".join("?" * len(candidate_ids))
+                stale = conn.execute(
+                    f"SELECT d.id, d.title, d.description, d.section, d.body, d.sem_hash {_SQL_PENDIENTES} "
+                    f"AND d.id IN ({marks})",
+                    (key, *candidate_ids),
+                ).fetchall()
+            else:
+                stale = conn.execute(
+                    f"SELECT d.id, d.title, d.description, d.section, d.body, d.sem_hash {_SQL_PENDIENTES}", (key,)
+                ).fetchall()
+            if not stale:
+                return 0
+            np = sem.get("np")
+            if meta_vals.get("vec_key") != key:
+                conn.execute("DELETE FROM docs_vec WHERE substr(text_hash, 1, ?) != ?", (len(key) + 1, key + ":"))
+            # En remoto enviamos lotes de 64 (el worker trocea en 16 para ceder paso a consultas prioritarias);
+            # en local procesamos en un lote amplio (hasta 512) para maximizar la planificacion LPT sin barreras.
+            lote_max = max(64, WORKER_MICRO_LOTE) if sem.get("remote") else 512
+            batch: list[tuple] = []
+            seen_blobs: dict[str, bytes] = {}
+
+            def flush() -> None:
+                if not batch:
+                    return
+                faltan_txt: list[str] = []
+                faltan_set: set[str] = set()
+                for _, _, _, t in batch:
+                    pt = sem["p_prefix"] + t
+                    if pt not in seen_blobs and pt not in faltan_set:
+                        faltan_set.add(pt)
+                        faltan_txt.append(pt)
+                if faltan_txt:
+                    blobs = _embed_texts_packed(sem, faltan_txt)
+                    for pt, bl in zip(faltan_txt, blobs):
+                        seen_blobs[pt] = bl
+                ids = sorted({b[0] for b in batch})
+                conn.execute("BEGIN IMMEDIATE")
+                try:
+                    conn.executemany("DELETE FROM docs_vec WHERE id = ?", [(i,) for i in ids])
+                    conn.executemany(
+                        "INSERT INTO docs_vec (id, ord, text_hash, vec) VALUES (?,?,?,?)",
+                        [(b[0], b[1], b[2], seen_blobs[sem["p_prefix"] + b[3]]) for b in batch],
+                    )
+                    conn.execute("INSERT OR REPLACE INTO meta VALUES ('vec_key', ?)", (key,))
+                    if SEM_VEC_Q8_ON:
+                        conn.execute("INSERT OR REPLACE INTO meta VALUES ('vec_fmt', 'q8')")
+                    conn.execute("INSERT OR REPLACE INTO meta VALUES ('vec_gen', ?)", (cur_gen,))
+                    conn.execute("COMMIT")
+                except BaseException:
+                    conn.execute("ROLLBACK")
+                    raise
+                batch.clear()
+
+            for r in stale:
+                texts = chunk_texts(r[1], r[2], r[3], r[4]) or [r[1] or r[0]]
+                if batch and len(batch) + len(texts) > lote_max:
+                    flush()
+                batch.extend((r[0], k, f"{key}:{r[5]}", t) for k, t in enumerate(texts))
             flush()
-        batch.extend((r[0], k, f"{key}:{r[5]}", t) for k, t in enumerate(texts))
-    flush()
-    return len(stale)
+            return len(stale)
+        finally:
+            if flock is not None:
+                flock.release()
 
 
 VEC_CACHE_PROYECTOS = 4  # matrices de vectores en memoria a la vez (un servidor MCP o la federacion alternan proyectos)
 # Tope de bytes de toda la cache (matrices float32 y texto de los candidatos). MEM_VEC_CACHE_MB lo cambia: un servidor
 # con muchos espacios sube VEC_CACHE_PROYECTOS y limita la RAM por aqui. La entrada en uso nunca se expulsa.
 VEC_CACHE_BYTES = 1024 * 1024 * 1024
-_VEC_LOCK = threading.Lock()
+import _thread as _vec_thread  # noqa: E402
+_VEC_LOCK = _vec_thread.allocate_lock()
 
 
 def _vec_cache_bytes() -> int:
@@ -3410,9 +5497,7 @@ def _vector_matrix(ctx: "Ctx", sem: dict, include_overturned: bool):
     if ent is None or ent["gen"] != gen or ent["key"] != key or ent.get("pendientes"):
         if getattr(ctx, "indexar_vectores", True):
             _ensure_vectors(ctx.conn, sem)
-            pend = 0
-        else:
-            pend = _vectores_pendientes(ctx.conn, key)
+        pend = _vectores_pendientes(ctx.conn, key)
         if ent is None or ent["gen"] != gen or ent["key"] != key or ent.get("pendientes") != pend:
             ent = {"gen": gen, "key": key, "pendientes": pend}
     if include_overturned not in ent:
@@ -3431,14 +5516,23 @@ def _vector_rows(ctx: "Ctx", sem: dict, key: str, include_overturned: bool):
         f"WHERE d.sem_ok = 1 AND v.text_hash = ? || ':' || d.sem_hash {status} ORDER BY d.id, v.ord",
         (key,),
     ).fetchall()
-    np = sem["np"]
+    np = sem.get("np")
     if rows:
         # Una fila por trozo; los trozos de una misma seccion comparten el mismo dict (ord = orden de aparicion).
         # Los campos de cada seccion se leen una sola vez, no una por trozo.
         by_id = {r[0]: _row_to_cand(r) for r in ctx.conn.execute(
             f"SELECT {DOC_SELECT} FROM docs d WHERE d.sem_ok = 1 {status}")}
         rows = [r for r in rows if r[0] in by_id]
-        mat = np.vstack([np.frombuffer(r[1], dtype=np.float16) for r in rows]).astype(np.float32)
+        if np is None and len(rows) > 512:
+            for _blas_var in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):
+                os.environ.setdefault(_blas_var, "1")
+            import numpy as np  # type: ignore
+
+            sem["np"] = np
+        if np is not None:
+            mat = _unpack_vec_np([r[1] for r in rows], np)
+        else:
+            mat = _FastVecMat([r[1] for r in rows])
         cands = [by_id[r[0]] for r in rows]
     else:
         mat, cands = None, []
@@ -3452,12 +5546,15 @@ class Ctx:
     """Contexto de una consulta: configuracion, sinonimos y conexion se cargan una vez."""
 
     def __init__(self, root: Path, index: bool = True, conn: sqlite3.Connection | None = None,
-                 cfg: dict | None = None, db_key: str = "", indexar_vectores: bool = True):
+                 cfg: dict | None = None, db_key: str = "", indexar_vectores: bool = True,
+                 solo_lectura: bool = False, sin_semantico: bool = False):
         """Con `conn` (perfil MCP) no lee config ni indexa ni llama a Git: usa la conexion y la config dadas,
         y `db_key` distingue su cache de vectores de la de otros proyectos. Con `indexar_vectores=False` (servidor)
-        la consulta no calcula vectores pendientes: los calcula el paso de escritura."""
+        la consulta no calcula vectores pendientes: los calcula el paso de escritura. Con `solo_lectura=True`
+        abre index.sqlite en modo ro sin WAL ni escritura (thread-safe para ask-todos en proceso)."""
         self.root = root.resolve()
         self.indexar_vectores = indexar_vectores
+        self.sin_semantico = sin_semantico
         self.git_cache: dict = {}
         self._own_conn = conn is None
         if conn is not None:
@@ -3467,15 +5564,38 @@ class Ctx:
             self.index_info = {}
             self.conn = conn
             ensure_schema(self.conn)
+        elif solo_lectura:
+            self.cfg = load_config(self.root)
+            if sin_semantico:
+                self.cfg = dict(self.cfg, _sin_semantico=True)
+            self.code_repo = get_code_repo(self.root, self.cfg)
+            self.db_path = index_path(self.root)
+            self.index_info = {}
+            self.conn = connect_ro(self.db_path)
         else:
             self.cfg = load_config(self.root)
             self.code_repo = get_code_repo(self.root, self.cfg)
             self.db_path = index_path(self.root)
-            self.index_info = build_index(self.root) if index else {}
+            self.index_info = {}
             self.conn = None
             try:
-                self.conn = connect(self.db_path)
-                ensure_schema(self.conn)
+                if index and self.db_path.is_file():
+                    # Camino rapido sin candado ni doble apertura SQLite cuando el indice ya esta al dia.
+                    conn_fast = connect(self.db_path)
+                    try:
+                        fast_info = _index_al_dia_en_conn(conn_fast, self.root, self.cfg)
+                    except sqlite3.DatabaseError:
+                        conn_fast.close()
+                        raise
+                    if fast_info is not None:
+                        self.index_info = fast_info
+                        self.conn = conn_fast
+                    else:
+                        conn_fast.close()
+                if self.conn is None:
+                    self.index_info = build_index(self.root) if index else {}
+                    self.conn = connect(self.db_path)
+                    ensure_schema(self.conn)
             except sqlite3.DatabaseError:
                 if self.conn is not None:
                     self.conn.close()
@@ -3520,7 +5640,7 @@ def get_synonym_map(cfg: dict) -> dict[str, set[str]]:
 
 _DECENAS = ("treinta", "cuarenta", "cincuenta", "sesenta", "setenta", "ochenta", "noventa")
 _UNIDADES_ES = ("uno", "una", "dos", "tres", "cuatro", "cinco", "seis", "siete", "ocho", "nueve")
-_COMPUESTO_RE = re.compile(rf"\b({'|'.join(_DECENAS)})\s+y\s+({'|'.join(_UNIDADES_ES)})\b")
+_COMPUESTO_RE = _lre(rf"\b({'|'.join(_DECENAS)})\s+y\s+({'|'.join(_UNIDADES_ES)})\b")
 
 
 def numeros_compuestos(texto_fold: str) -> str:
@@ -3531,13 +5651,18 @@ def numeros_compuestos(texto_fold: str) -> str:
 
 def tokenize_query(query: str) -> list[str]:
     q = (query or "")[:MAX_QUERY_CHARS].lower()
-    if _COMPUESTO_RE.search(fold(q)):
-        q = numeros_compuestos(fold(q))
+    if " y " in q:
+        qf = fold(q)
+        if _COMPUESTO_RE.search(qf):
+            q = numeros_compuestos(qf)
     seen: set[str] = set()
     raw = []
     # Versiones y numeros con puntos ("v2.6", "2.4.0", "1.200") son una sola pieza, sin la "v".
-    puntos = [m.group(0).lstrip("v") for m in re.finditer(r"(?<![\w.])v?\d{1,3}(?:\.\d{1,3})+(?![\w.]*\w)", q)]
-    q = re.sub(r"(?<![\w.])v?\d{1,3}(?:\.\d{1,3})+(?![\w.]*\w)", " ", q)
+    if "." in q and any(ch.isdigit() for ch in q):
+        puntos = [m.group(0).lstrip("v") for m in re.finditer(r"(?<![\w.])v?\d{1,3}(?:\.\d{1,3})+(?![\w.]*\w)", q)]
+        q = re.sub(r"(?<![\w.])v?\d{1,3}(?:\.\d{1,3})+(?![\w.]*\w)", " ", q)
+    else:
+        puntos = []
     for t in puntos + QUERY_TOKEN_RE.findall(q):
         if t not in seen:
             seen.add(t)
@@ -3620,8 +5745,8 @@ def _is_strong_code(tok: str) -> bool:
     return not (tok.isdigit() and 2020 <= int(tok) <= 2035)
 
 
-_ID_MEMORIA_RE = re.compile(r"\b(?:dec|not|lec|est|pen|doc|reg)-[0-9a-f]{6,16}\b", re.I)
-_VERSION_RE = re.compile(r"\bv\d+(?:\.\d+)+\b|\b\d+\.\d+\.\d+\b", re.I)
+_ID_MEMORIA_RE = _lre(r"\b(?:dec|not|lec|est|pen|doc|reg)-[0-9a-f]{6,16}\b", re.I)
+_VERSION_RE = _lre(r"\bv\d+(?:\.\d+)+\b|\b\d+\.\d+\.\d+\b", re.I)
 
 
 def _tiene_codigo(query: str, tokens: list[str]) -> bool:
@@ -3634,8 +5759,8 @@ def _tiene_codigo(query: str, tokens: list[str]) -> bool:
 _UNIDADES = frozenset({"km", "kg", "g", "gr", "mg", "t", "m", "cm", "mm", "m2", "m3", "l", "ml", "h", "min", "s", "ms",
                        "seg", "kb", "mb", "gb", "tb", "eur", "usd", "px", "pt", "x", "k", "hz", "mhz", "ghz", "w",
                        "kw", "kwh", "v", "mah", "fps", "dpi", "rpm", "kmh", "a", "am", "pm", "hrs"})
-_ID_TOKEN_RE = re.compile(r"[^\s,;:()\[\]{}¿?¡!\"'«»]+")
-_VERSION_CONTEXTO = re.compile(r"(?:\bversion|\brama|\brelease|\bv)\s*$")
+_ID_TOKEN_RE = _lre(r"[^\s,;:()\[\]{}¿?¡!\"'«»]+")
+_VERSION_CONTEXTO = _lre(r"(?:\bversion|\brama|\brelease|\bv)\s*$")
 
 
 def identificadores(query: str) -> list[dict]:
@@ -3685,7 +5810,46 @@ def identificadores(query: str) -> list[dict]:
             continue
         a, b = (num, fold(sig)) if m.group(1) else (fold(sig), num)
         anade(m.group(0), rf"(?<![^\W_]){a}[\W_]*{b}(?![^\W_])", [fts_phrase(f"{a} {b}"), fts_phrase(f"{a}{b}")], False)
+    if IDENT_ESPACIO_ON:
+        # Codigos alfanumericos con espacios y/o minusculas ("exp 1062", "albu 551028 3", "inc 26 006").
+        # Se comprueba contra el corpus en search_ctx si el prefijo actua como serie de codigo antes de exigir existencia.
+        for m in re.finditer(r"(?<![\w-])([A-Za-z]{2,5})\s+(\d{2,})(?:\s+(\d{1,4}))?(?![\w-])", q):
+            pref = fold(m.group(1))
+            n1, n2 = m.group(2), m.group(3)
+            if (pref in QUERY_STOPWORDS or pref in _UNIDADES or pref in MES_NUM or pref in DIA_NUM
+                    or pref in NUM_PALABRAS or pref in NUM_INGLES or pref in _FUNC_ES or pref in _FUNC_EN):
+                continue
+            if len(n1) == 4 and 1900 <= int(n1) <= 2099:
+                continue
+            if n2 is None and len(n1) < 4:
+                continue
+            if n2 is not None and len(n1) + len(n2) < 4:
+                continue
+            rx = (rf"(?<![^\W_]){re.escape(pref)}[\W_]*{re.escape(n1)}"
+                  + (rf"[\W_]*{re.escape(n2)}" if n2 else "") + r"(?![^\W_])")
+            frases = [fts_phrase(f"{pref} {n1} {n2}" if n2 else f"{pref} {n1}"),
+                      fts_phrase(f"{pref}{n1}{n2 or ''}")]
+            if rx not in vistos:
+                vistos.add(rx)
+                out.append({"texto": m.group(0), "rx": re.compile(rx), "fts": [f for f in frases if f],
+                            "estricto": False, "prefijo_espacio": pref})
     return out
+
+
+def _prefijo_es_codigo_corpus(ctx: "Ctx", pref: str, include_overturned: bool) -> bool:
+    """Comprueba si un prefijo corto aparece en el corpus seguido de guion/espacio y cifras (serie de codigos)."""
+    q = fts_phrase(pref)
+    if not q:
+        return False
+    rx = re.compile(rf"(?<![^\W_]){re.escape(pref)}(?:-|_|\s+)\d{{2,}}")
+    try:
+        cur = _fts_cursor(ctx, q, 25, include_overturned)
+        for r in map(_row_to_cand, cur.fetchall()):
+            if rx.search(fold(f"{r['title']} {r['description']} {r['section']} {r['body']}")):
+                return True
+    except sqlite3.OperationalError:
+        return False
+    return False
 
 
 def _docs_con_id(ctx: "Ctx", ident: dict, include_overturned: bool, n: int = 200) -> list[dict]:
@@ -3963,7 +6127,7 @@ def _dense_docs(cands: list[dict], sims) -> tuple[list[dict], dict[str, float], 
     return order, best_sim, best_ord
 
 
-_TABLA_SEP = re.compile(r"^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$")
+_TABLA_SEP = _lre(r"^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$")
 
 
 def _cabecera_tabla(lines: list[str], i: int) -> str:
@@ -4101,7 +6265,20 @@ def _destinos_enlazados(ctx: Ctx, pool: list[dict], query: str, include_overturn
     en_pool = {c["id"]: c for c in pool}
     vistos: set[str] = set()
     out: list[dict] = []
-    for puente in sorted(pool, key=lambda c: -c["score_sem"])[:SALTO_TOP]:
+    orden = sorted(pool, key=lambda c: -c["score_sem"])
+    if len(orden) >= 2 and orden[0]["score_sem"] >= -0.05 and orden[0]["score_sem"] - orden[1]["score_sem"] >= 0.45:
+        p0 = orden[0]
+        texto_0 = f"{p0['title']} {p0['description']} {p0['section']} {p0['body']}"
+        mayus_q = _mayusculas(query)
+        faltan_ent = [t for t in toks if t in mayus_q and not _unit_hits(texto_0, {t})]
+        tipo_q, sub_q, uni_q = tipo_pedido(query), subtipo_pedido(query), unidad_pedida(ctx, query)
+        t_clean = _IDLINK_RE.sub(" ", texto_0)
+        ok_dato = cumple_tipo(t_clean, tipo_q) and cumple_subtipo(t_clean, sub_q) and cumple_unidad(t_clean, uni_q, query)
+        es_puente_nota = (p0["kind"] != "decision"
+                          and bool(_IDLINK_RE.search(p0["body"] or "") or _WIKI_RE.search(p0["body"] or "")))
+        if not faltan_ent and ok_dato and not es_puente_nota:
+            return []
+    for puente in orden[:SALTO_TOP]:
         if ctx.conn.execute("SELECT 1 FROM doc_links WHERE src_id = ? LIMIT 1", (puente["id"],)).fetchone() is None:
             continue
         texto_p = f"{puente['title']} {puente['description']} {puente['section']} {puente['body']}"
@@ -4125,16 +6302,21 @@ def _destinos_enlazados(ctx: Ctx, pool: list[dict], query: str, include_overturn
     return out
 
 
+def _mediana(vals: list[float]) -> float:
+    s = sorted(vals)
+    m = len(s)
+    if not m:
+        return 0.0
+    mid = m // 2
+    return float(s[mid]) if m & 1 else 0.5 * (s[mid - 1] + s[mid])
+
+
 def semantic_stage(ctx: Ctx, query: str, lex: list[dict], limit: int, include_overturned: bool, meta: dict,
                    ids: list[dict] | None = None) -> list[dict]:
     """Capa 2: un solo pool hibrido (lexicos + densos por su mejor trozo) ordenado por el reranker."""
-    query = consulta_modelo(query)
-    # Cargar cada modelo cuesta 1-3 s; el reranker se carga en paralelo (la carga es codigo nativo).
-    import threading
-
-    rer_box: dict = {}
-    rer_thread = threading.Thread(target=lambda: rer_box.setdefault("ctx", get_reranker_ctx(ctx.cfg)), daemon=True)
-    rer_thread.start()
+    if getattr(ctx, "sin_semantico", False):
+        meta["semantica"] = "desactivada"
+        return lex
     sem = get_semantic_ctx(ctx.cfg)
     if sem is None:
         errs = dict(_LOAD_ERRORS)
@@ -4144,36 +6326,112 @@ def semantic_stage(ctx: Ctx, query: str, lex: list[dict], limit: int, include_ov
         else:
             meta["semantica"] = "no instalada"
         return lex
+    query = consulta_modelo(query)
+    rer_box: dict = {}
+    preload_rer: tuple[str, str] | None = None
+    if sem.get("remote"):
+        rer_fast = get_reranker_ctx(ctx.cfg)
+        rer_box["ctx"] = rer_fast
+        if rer_fast is not None:
+            preload_rer = (rer_fast["name"], rer_fast["rel"])
+        rer_thread = None
+    else:
+        import threading
+
+        rer_thread = threading.Thread(target=lambda: rer_box.setdefault("ctx", get_reranker_ctx(ctx.cfg)), daemon=True)
+        rer_thread.start()
+    lex_by_id = {c["id"]: c for c in lex}
+    lex_ids = set(lex_by_id)
+    usado_remoto_search = False
     try:
         t_vec = time.perf_counter()
-        cands, mat = _vector_matrix(ctx, sem, include_overturned)
-        if TRAZA:
-            _PERFIL["vec_ms"] = round((time.perf_counter() - t_vec) * 1000.0, 1)
-        if mat is None or not cands:
-            meta["semantica"] = "sin vectores"
-            return lex
-        qv = embed_texts(sem, [sem["q_prefix"] + query])[0]
-        sims = mat @ qv
+        if sem.get("remote") and isinstance(ctx.db_path, Path) and ctx.db_path.is_file():
+            key = _vec_key(sem)
+            dbid, gen = _db_ident(ctx.conn)
+            if getattr(ctx, "indexar_vectores", True):
+                meta_v = dict(ctx.conn.execute(
+                    "SELECT key, value FROM meta WHERE key IN ('vec_key', 'vec_gen', 'vec_fmt')"
+                ).fetchall())
+                al_dia_vec = (meta_v.get("vec_key") == key and meta_v.get("vec_gen") == str(gen)
+                              and (not SEM_VEC_Q8_ON or meta_v.get("vec_fmt") == "q8"))
+                if not al_dia_vec:
+                    _ensure_vectors(ctx.conn, sem)
+            req_es: dict = {
+                "op": "embed_search", "model": sem["name"], "rel": sem["rel"], "pooling": sem["pooling"],
+                "text": sem["q_prefix"] + query, "db_path": str(ctx.db_path), "db_id": dbid,
+                "gen": gen, "vec_key": key, "include_overturned": include_overturned,
+                "top_k": RERANK_BUDGET, "cand_sim": sem["cand_sim"], "lex_ids": list(lex_ids),
+            }
+            if preload_rer is not None:
+                req_es["preload"] = list(preload_rer)
+            st_w = sem.get("worker") or _ensure_worker()
+            resp_es = _worker_send(st_w, req_es) if st_w else None
+            if resp_es is None or (not resp_es.get("ok") and resp_es.get("error") == "shutdown"):
+                _worker_conn_close()
+                sem["worker"] = None
+                st_w = _ensure_worker()
+                if st_w:
+                    sem["worker"] = st_w
+                    resp_es = _worker_send(st_w, req_es)
+            if resp_es and resp_es.get("ok"):
+                if resp_es.get("empty"):
+                    meta["semantica"] = "sin vectores"
+                    return lex
+                usado_remoto_search = True
+                if TRAZA:
+                    _PERFIL["vec_ms"] = round((time.perf_counter() - t_vec) * 1000.0, 1)
+                _QV_CACHE.clear()
+                if "qv" in resp_es:
+                    _QV_CACHE[(sem["key"], query)] = resp_es["qv"]
+                top_ids = list(resp_es["top_ids"])
+                sim_by_id = {k: float(v) for k, v in resp_es["sim_by_id"].items()}
+                best_ord = {k: int(v) for k, v in resp_es["best_ord"].items()}
+                chunk_sims = {k: [float(x) for x in vs] for k, vs in resp_es["chunk_sims"].items()}
+                n = int(resp_es["n"])
+                mean = float(resp_es["mean"])
+                std = float(resp_es["std"])
+                med = float(resp_es["med"])
+                faltan_ids = [cid for cid in top_ids if cid not in lex_by_id]
+                fetched: dict[str, dict] = {}
+                if faltan_ids:
+                    marks = ",".join("?" * len(faltan_ids))
+                    for row in ctx.conn.execute(f"SELECT {DOC_SELECT} FROM docs d WHERE d.id IN ({marks})", faltan_ids):
+                        fetched[row[0]] = _row_to_cand(row)
+                order = [lex_by_id.get(cid) or fetched[cid] for cid in top_ids if cid in lex_by_id or cid in fetched]
+        if not usado_remoto_search:
+            cands, mat = _vector_matrix(ctx, sem, include_overturned)
+            if TRAZA:
+                _PERFIL["vec_ms"] = round((time.perf_counter() - t_vec) * 1000.0, 1)
+            if mat is None or not cands:
+                meta["semantica"] = "sin vectores"
+                return lex
+            if preload_rer is not None:
+                qv = embed_texts(sem, [sem["q_prefix"] + query], preload=preload_rer)[0]
+            else:
+                qv = embed_texts(sem, [sem["q_prefix"] + query])[0]
+            _QV_CACHE.clear()
+            _QV_CACHE[(sem["key"], query)] = qv
+            sims = mat @ qv
+            order, sim_by_id, best_ord = _dense_docs(cands, sims)
+            chunk_sims = {}  # similitud de cada trozo, por seccion (para el foco del pasaje)
+            for c, s in zip(cands, sims):
+                chunk_sims.setdefault(c["id"], []).append(float(s))
+            doc_sims = [sim_by_id[c["id"]] for c in order]
+            n = len(order)
+            mean = sum(doc_sims) / n
+            std = math.sqrt(sum((x - mean) ** 2 for x in doc_sims) / n) + 1e-6
+            med = _mediana(doc_sims)
     except Exception as exc:  # un fallo del modelo no tumba la busqueda: queda la lexica
         meta["semantica"] = "error"
         meta["semantica_error"] = f"{type(exc).__name__}: {exc}"[:300]
         return lex
-    np = sem["np"]
-    order, sim_by_id, best_ord = _dense_docs(cands, sims)
-    chunk_sims: dict[str, list[float]] = {}  # similitud de cada trozo, por seccion (para el foco del pasaje)
-    for c, s in zip(cands, sims):
-        chunk_sims.setdefault(c["id"], []).append(float(s))
-    doc_sims = np.array([sim_by_id[c["id"]] for c in order], dtype=np.float32)
-    n = len(order)
-    mean, std, med = float(np.mean(doc_sims)), float(np.std(doc_sims)) + 1e-6, float(np.median(doc_sims))
     # Con n documentos el z-score maximo posible es sqrt(n-1): el umbral se adapta al corpus.
     z_cap = 0.85 * math.sqrt(n - 1) if n > 1 else 0.0
-    lex_by_id = {c["id"]: c for c in lex}
-    lex_ids = set(lex_by_id)
     # Copias: los dicts de la matriz viven en la cache entre consultas y no se tocan.
     dense = [lex_by_id.get(c["id"]) or dict(c, origen="semantica")
              for c in order[:RERANK_BUDGET] if sim_by_id[c["id"]] >= sem["cand_sim"]]
-    rer_thread.join()
+    if rer_thread is not None:
+        rer_thread.join()
     rer = rer_box.get("ctx")
     if rer is not None:
         rer = _aplicar_umbrales_conformal(ctx, rer)
@@ -4210,6 +6468,13 @@ def semantic_stage(ctx: Ctx, query: str, lex: list[dict], limit: int, include_ov
         en_pool = {c["id"] for c in pool}
         pool += [r for r in _run_fts(ctx, build_fts_query(tokenize_query(query), "OR"), 3, include_overturned, meta,
                                      kinds=("estado", "pendiente")) if r["id"] not in en_pool]
+    estrictos_pre = [i["rx"] for i in ids or [] if i["estricto"]]
+    exact_idx_pre: list[int] = []
+    if ID_ESTRICTO_POOL_ON and estrictos_pre and not vigente and pool:
+        exact_idx_pre = [i for i, c in enumerate(pool)
+                         if all(rx.search(fold(f"{c['title']} {c['section']} {c['body']}")) for rx in estrictos_pre)]
+        if not (3 <= len(exact_idx_pre) < len(pool)):
+            exact_idx_pre = []
     if not pool:
         meta["abstencion"] = "sin candidatos"
         return []
@@ -4217,9 +6482,99 @@ def semantic_stage(ctx: Ctx, query: str, lex: list[dict], limit: int, include_ov
     pares = pares_numero(query)
     # El reranker lee el trozo donde estan el codigo, la version o el par palabra + numero de la consulta.
     rxs = [i["rx"] for i in ids or []] + regex_pares(pares)
+    # Salto seguro del cross-encoder: cuando el candidato #1 es a la vez valido lexico (cubre todas las palabras),
+    # #1 denso con similitud muy alta (>= 0.48) y margen muy amplio sobre el #2 (>= 0.14) y z >= 2.5.
+    if (RERANK_SALTO_ON and not vigente and not rxs and len(order) >= 2
+            and len(tokenize_query(query)) >= 2):
+        d0 = order[0]
+        s0_d = sim_by_id.get(d0["id"], 0.0)
+        s1_d = sim_by_id.get(order[1]["id"], 0.0)
+        l0 = lex_by_id.get(d0["id"])
+        l1 = lex_by_id.get(order[1]["id"])
+        sep_ok = (s0_d - s1_d) >= 0.14 or ((s0_d - s1_d) >= 0.07 and not (l1 and l1.get("valido")))
+        if (l0 is not None and l0.get("valido") and s0_d >= 0.48 and sep_ok
+                and (s0_d - mean) / std >= 2.5 and not _nota_caducada(l0)):
+            l0["score_sem"] = float(rer["high"])
+            l0["rer_gap"] = 1.0
+            l0["rer_text"] = _rerank_passage(l0, best_ord, terms, rxs)
+            l0["chunk_sims"] = chunk_sims.get(l0["id"], [])
+            l0["firme"] = True
+            meta["rerank_salto"] = True
+            meta["rerank"] = [(l0["id"], round(l0["score_sem"], 3), 1.0, round(s0_d, 3), 1.0)]
+            return [l0]
+    med_override: float | None = None
     try:
         texts = [_rerank_passage(c, best_ord, terms, rxs) for c in pool]
-        if RERANK_DOS_TANDAS_ON and not rxs and not vigente and len(pool) > RERANK_TANDA1:
+        if exact_idx_pre:
+            # Poda en 2 fases para codigos estrictos (>= 3 secciones exactas): puntua primero solo las secciones
+            # que contienen el codigo; si la mejor ya destaca sobre sus hermanas, evita puntuar otros codigos
+            # similares. Si no destaca (p. ej. todas las hermanas son relevantes), evalua fase 2 sobre el pool completo.
+            l_ex = [float(x) for x in rerank_pairs(rer, [(query, texts[i]) for i in exact_idx_pre])]
+            med_ex = _mediana(l_ex)
+            best_pos = max(range(len(l_ex)), key=l_ex.__getitem__)
+            best_sc = l_ex[best_pos]
+            best_c = pool[exact_idx_pre[best_pos]]
+            toks_no_q_pre = [t for t in tokenize_query(query) if fold(t) not in _INTERROGATIVOS]
+            ex_ok = rerank_accepts(rer, best_sc, best_sc - med_ex) or (
+                len(toks_no_q_pre) >= 2 and best_sc >= rer["mid"] + 0.35 and (best_sc - med_ex) >= 0.35
+                and _token_hits(best_c, toks_no_q_pre, ctx.syn, allow_prefix=True)[1] == len(toks_no_q_pre)
+            )
+            if ex_ok:
+                pool = [pool[i] for i in exact_idx_pre]
+                texts = [texts[i] for i in exact_idx_pre]
+                logits = l_ex
+                med_override = med_ex
+                meta["rerank_tandas"] = 1
+            else:
+                ex_set = set(exact_idx_pre)
+                rest_idx = [i for i in range(len(pool)) if i not in ex_set]
+                l_rest = [float(x) for x in rerank_pairs(rer, [(query, texts[i]) for i in rest_idx])]
+                logits_full = [0.0] * len(pool)
+                for idx_i, sc in zip(exact_idx_pre, l_ex):
+                    logits_full[idx_i] = sc
+                for idx_i, sc in zip(rest_idx, l_rest):
+                    logits_full[idx_i] = sc
+                logits = logits_full
+        elif RERANK_PODA_ON and not rxs and not vigente and len(pool) > RERANK_PODA_TOP + 1:
+            # Fase 1: candidatos prioritarios + 1 ancla en el percentil 50 del pool para estimar la mediana real.
+            k_top = RERANK_PODA_TOP
+            m_pool = len(pool)
+            a1 = max(k_top, m_pool // 2)
+            s1_idx = list(range(k_top)) + [a1]
+            s1_set = set(s1_idx)
+            s2_idx = [i for i in range(m_pool) if i not in s1_set]
+            l1 = [float(x) for x in rerank_pairs(rer, [(query, texts[i]) for i in s1_idx])]
+            top_l1 = l1[:k_top]
+            anc_l1 = l1[k_top:]
+            med_est = _mediana(top_l1 + [anc_l1[0]] * (m_pool - k_top))
+            o1 = sorted(top_l1, reverse=True)
+            top_sims = [sim_by_id.get(pool[i]["id"], 0.0) for i in range(k_top)]
+            max_top_sim = max(top_sims) if top_sims else 0.0
+            tail_cands = [pool[i] for i in s2_idx]
+            tail_strong = any(c.get("valido") or c.get("con_id")
+                              or sim_by_id.get(c["id"], 0.0) >= max(sem["strong_sim"], max_top_sim)
+                              for c in tail_cands)
+            tail_lex2 = any(c.get("lex_hits", 0) >= 2 for c in tail_cands)
+            suelo_poda = rer["mid"] - (rer["high"] - rer["mid"])
+            win_clear = (not tail_strong and rerank_accepts(rer, o1[0], o1[0] - med_est)
+                         and (o1[0] >= rer["high"] or (len(o1) > 1 and o1[0] - o1[1] >= 0.35)))
+            abs_clear = (not tail_strong and not tail_lex2 and o1[0] < suelo_poda
+                         and max_top_sim < sem["strong_sim"])
+            if win_clear or abs_clear:
+                pool = [pool[i] for i in s1_idx]
+                texts = [texts[i] for i in s1_idx]
+                logits = l1
+                med_override = med_est
+                meta["rerank_tandas"] = 1
+            else:
+                l2 = [float(x) for x in rerank_pairs(rer, [(query, texts[i]) for i in s2_idx])]
+                logits_full = [0.0] * m_pool
+                for idx_i, sc in zip(s1_idx, l1):
+                    logits_full[idx_i] = sc
+                for idx_i, sc in zip(s2_idx, l2):
+                    logits_full[idx_i] = sc
+                logits = logits_full
+        elif RERANK_DOS_TANDAS_ON and not rxs and not vigente and len(pool) > RERANK_TANDA1:
             # Idea 15: si en la primera tanda la mejor es alta y le saca margen a la segunda, no sigue.
             l1 = [float(x) for x in rerank_pairs(rer, [(query, t) for t in texts[:RERANK_TANDA1]])]
             o = sorted(l1, reverse=True)
@@ -4239,10 +6594,12 @@ def semantic_stage(ctx: Ctx, query: str, lex: list[dict], limit: int, include_ov
     # referencia es la nota media fija del reranker (o la mediana real si es mayor): nota media + salto sobre
     # ella, o nota alta. En un proyecto grande un pool corto ya es evidencia (los demas no pasaron el filtro).
     n_docs = ctx.conn.execute("SELECT COUNT(*) FROM docs").fetchone()[0]
-    if len(logits) < 5 and n_docs <= RERANK_BUDGET:
-        med_logit = max(rer["mid"], float(np.median(logits)) if len(logits) >= 3 else rer["mid"])
+    if med_override is not None:
+        med_logit = med_override
+    elif len(logits) < 5 and n_docs <= RERANK_BUDGET:
+        med_logit = max(rer["mid"], _mediana(logits) if len(logits) >= 3 else rer["mid"])
     else:
-        med_logit = float(np.median(logits)) if len(logits) >= 3 else rer["mid"] - 1.0
+        med_logit = _mediana(logits) if len(logits) >= 3 else rer["mid"] - 1.0
     for logit, c, t in zip(logits, pool, texts):
         c.setdefault("origen", "vigente")
         c["score_sem"] = logit
@@ -4295,8 +6652,30 @@ def semantic_stage(ctx: Ctx, query: str, lex: list[dict], limit: int, include_ov
                        round(sim_by_id.get(c["id"], 0.0), 3), round(c["rer_cov"], 3)) for c in ranked[:5]]
     # El par palabra + numero ("paso 4") basta con la nota media. Un codigo o version, no: sin la nota que
     # contesta, otra que solo nombra la version ("2.6.0 publicada el...") tambien la contiene.
+    toks_no_q = [t for t in toks if fold(t) not in _INTERROGATIVOS] if ID_ESTRICTO_POOL_ON and estrictos else []
+
+    def _exacto_confirmado(c: dict) -> bool:
+        if not (ID_ESTRICTO_POOL_ON and c["exacto"] and len(toks_no_q) >= 2):
+            return False
+        if c["score_sem"] < rer["mid"] + 0.35 or c["rer_gap"] < 0.35:
+            return False
+        return _token_hits(c, toks_no_q, ctx.syn, allow_prefix=True)[1] == len(toks_no_q)
+
     accepted = [c for c in ranked if rerank_accepts(rer, c["score_sem"], c["rer_gap"]) or c.get("vigente")
-                or (c["exacto"] and pares and c["score_sem"] >= rer["mid"])]
+                or (c["exacto"] and pares and c["score_sem"] >= rer["mid"]) or _exacto_confirmado(c)]
+    # Ola 5: en parafrasis/bilingue sin solape lexico (rer_cov <= 0,15), el cross-encoder penaliza el logit
+    # ~0,5-0,7 puntos. Si bi-encoder y cross-encoder coinciden en el mismo #1 con margen claro sobre #2 y la
+    # mediana real del pool (>= 3 candidatos), se acepta solo en banda VERIFICA (sujeto a validacion de tipo/premisa).
+    if CONSENSO_PARAFRASIS_ON and not accepted and len(ranked) >= 3 and len(order) >= 2:
+        c0 = ranked[0]
+        if c0["id"] == order[0]["id"] and c0.get("rer_cov", 1.0) <= 0.15:
+            s0_d = sim_by_id.get(c0["id"], 0.0)
+            s1_d = sim_by_id.get(order[1]["id"], 0.0)
+            z0 = (s0_d - mean) / std if n > 1 else 2.0
+            if (s0_d >= 0.33 and (s0_d - s1_d) >= 0.08 and z0 >= 1.5
+                    and c0["score_sem"] >= rer["mid"] - 0.75 and c0["rer_gap"] >= 0.50):
+                c0["consenso_parafrasis"] = True
+                accepted = [c0]
     # Con "ahora"/"actual" manda la linea vigente del estado; despues, lo que contiene el codigo o el par exacto.
     # Entre los exactos, el que cubre mas palabras de la consulta; a igualdad, la ficha del codigo.
     fuente = fuente_pedida(query) if FUENTE_ON else []
@@ -4414,29 +6793,89 @@ def cites_overturned(c: dict, over: dict[str, str]) -> bool:
     return False
 
 
+_FECHA_ISO_RE = _lre(r"(\d{4})-(\d{2})-(\d{2})")
+_HEX_COMMIT_RE = _lre(r"^[0-9a-f]{7,40}$")
+
+
+def _ymd_to_days(y: int, m: int, d: int) -> int:
+    if not (1 <= m <= 12 and 1 <= d <= 31):
+        raise ValueError("fecha invalida")
+    md = (0, 31, 29 if (y % 4 == 0 and (y % 100 != 0 or y % 400 == 0)) else 28,
+          31, 30, 31, 30, 31, 31, 30, 31, 30, 31)[m]
+    if d > md:
+        raise ValueError("fecha invalida")
+    y -= m <= 2
+    era = (y if y >= 0 else y - 399) // 400
+    yoe = y - era * 400
+    doy = (153 * (m + (9 if m <= 2 else -3)) + 2) // 5 + d - 1
+    doe = yoe * 365 + yoe // 4 - yoe // 100 + doy
+    return era * 146097 + doe - 719468
+
+
 def days_since_date(date_str: str) -> int:
-    m = re.search(r"(\d{4}-\d{2}-\d{2})", date_str or "")
+    m = _FECHA_ISO_RE.search(date_str or "")
     if not m:
         return 0
     try:
-        ts = time.mktime(time.strptime(m.group(1), "%Y-%m-%d"))
+        d_doc = _ymd_to_days(int(m.group(1)), int(m.group(2)), int(m.group(3)))
     except ValueError:
         return 0
-    return max(0, int((time.time() - ts) / 86400))
+    now = time.localtime()
+    return max(0, _ymd_to_days(now.tm_year, now.tm_mon, now.tm_mday) - d_doc)
 
 
 def is_stale_in_git(code_repo: Path | None, verified_commit: str, ref_paths: list[str], cache: dict) -> bool:
     if code_repo is None or not verified_commit or not ref_paths:
         return False
     key = (verified_commit, tuple(ref_paths))
-    if key not in cache:
-        out = git_cmd(code_repo, "rev-list", "--count", f"{verified_commit}..HEAD", "--", *ref_paths)
-        cache[key] = bool(out.isdigit() and int(out) > 0)
-    return cache[key]
+    if key in cache:
+        return cache[key]
+    vc_low = verified_commit.lower()
+    head = cache.get("_head_sha")
+    if head is None:
+        head = _git_head_sha(code_repo)
+        cache["_head_sha"] = head
+    if head and _HEX_COMMIT_RE.match(vc_low) and head.startswith(vc_low):
+        cache[key] = False
+        return False
+    disk_p: Path | None = None
+    disk_entries: dict | None = None
+    ekey = f"{vc_low}|" + "\x00".join(ref_paths)
+    if head and _HEX_COMMIT_RE.match(vc_low) and (code_repo / "memoria" / ".mem").is_dir():
+        disk_p = code_repo / "memoria" / ".mem" / "git-stale.json"
+        if "_disk" not in cache:
+            data = {}
+            try:
+                if disk_p.is_file():
+                    raw = json.loads(disk_p.read_text(encoding="utf-8"))
+                    if isinstance(raw, dict) and raw.get("head") == head and isinstance(raw.get("entries"), dict):
+                        data = raw["entries"]
+            except (OSError, ValueError):
+                data = {}
+            cache["_disk"] = data
+        disk_entries = cache["_disk"]
+        if ekey in disk_entries:
+            val = bool(disk_entries[ekey])
+            cache[key] = val
+            return val
+    out = git_cmd(code_repo, "rev-list", "--count", f"{verified_commit}..HEAD", "--", *ref_paths)
+    val = bool(out.isdigit() and int(out) > 0)
+    cache[key] = val
+    if disk_p is not None and disk_entries is not None and out.isdigit():
+        disk_entries[ekey] = val
+        try:
+            payload = json.dumps({"head": head, "entries": disk_entries}, ensure_ascii=False)
+            tmp = disk_p.with_name(f".{disk_p.name}.{os.getpid()}.tmp")
+            tmp.write_text(payload, encoding="utf-8")
+            os.replace(tmp, disk_p)
+        except OSError:
+            pass
+    return val
 
 
 def _result_from(ctx: Ctx, c: dict, query_terms: list[str], score: float) -> dict:
-    refs = json.loads(c["referenced_paths"]) if c["referenced_paths"] else []
+    raw_refs = c["referenced_paths"]
+    refs = json.loads(raw_refs) if raw_refs and raw_refs != "[]" else []
     stale_git = is_stale_in_git(ctx.code_repo, c["verified_commit"], refs, ctx.git_cache)
     age = days_since_date(c["confirmada"]) if (c["kind"] == "nota" and "historico" not in c["file"].lower()) else 0
     stale_age = age > DIAS_CADUCA
@@ -4485,8 +6924,13 @@ def search_ctx(ctx: Ctx, query: str, limit: int = 5, include_overturned: bool = 
     for ident in identificadores(query):
         docs = _docs_con_id(ctx, ident, include_overturned)
         if docs:
+            if ident.get("prefijo_espacio"):
+                ident = dict(ident, estricto=True)
             id_docs.append((ident, docs))
         elif ident["estricto"]:
+            faltan.append(ident["texto"])
+        elif IDENT_ESPACIO_ON and ident.get("prefijo_espacio") and _prefijo_es_codigo_corpus(
+                ctx, ident["prefijo_espacio"], include_overturned):
             faltan.append(ident["texto"])
     if faltan:
         meta["abstencion"] = f"la memoria no menciona nunca '{', '.join(faltan)}'"
@@ -4607,7 +7051,7 @@ def search_ctx(ctx: Ctx, query: str, limit: int = 5, include_overturned: bool = 
     return {"results": results, "meta": meta, "cands": final, "ids": ids}
 
 
-_FUENTE_RE = re.compile(r"\b(?:segun|de acuerdo con|conforme a|according to)\s+(.+)$")
+_FUENTE_RE = _lre(r"\b(?:segun|de acuerdo con|conforme a|according to)\s+(.+)$")
 _FUENTE_VACIAS = frozenset({"el", "la", "los", "las", "lo", "del", "de", "la", "nuestra", "nuestro", "su", "sus", "the",
                             "a", "an", "our", "of"})
 
@@ -4671,7 +7115,7 @@ def _con_identificadores(ctx: Ctx, lex: list[dict], id_docs: list[tuple[dict, li
         docs = sorted(docs, key=lambda r: (not ident["rx"].search(fold(f"{r['title']} {r['section']}")),
                                            not any(ln.lstrip().startswith("|") and ident["rx"].search(fold(ln))
                                                    for ln in (r["body"] or "").splitlines()), r["bm25"]))
-        for k, r in enumerate(docs[:4]):
+        for k, r in enumerate(docs[:8 if ID_ESTRICTO_POOL_ON else 4]):
             if r["id"] in by_id:
                 by_id[r["id"]]["id_prio"] = min(k, by_id[r["id"]].get("id_prio", k))
                 continue
@@ -4724,8 +7168,8 @@ def search_docs(root: Path, query: str, limit: int = 5, include_overturned: bool
 # ---------------------------------------------------------------------
 # ask: pasaje completo del mejor resultado
 # ---------------------------------------------------------------------
-_SENT_SPLIT = re.compile(r"(?<=[.!?;])\s+(?=[\"'(¿¡A-ZÁÉÍÓÚÑ0-9])")
-_UNIT_AFTER_NUM = re.compile(r"^[%€$]|^(eur|euros?|usd|kg|g|km|m|h|horas?|min|dias?|días|meses|años|anos|kb|mb|gb|ms|s)\b", re.I)
+_SENT_SPLIT = _lre(r"(?<=[.!?;])\s+(?=[\"'(¿¡A-ZÁÉÍÓÚÑ0-9])")
+_UNIT_AFTER_NUM = _lre(r"^[%€$]|^(eur|euros?|usd|kg|g|km|m|h|horas?|min|dias?|días|meses|años|anos|kb|mb|gb|ms|s)\b", re.I)
 
 
 def _query_terms(tokens: list[str], syn: dict[str, set[str]]) -> set[str]:
@@ -4820,6 +7264,9 @@ def term_weights(ctx: Ctx, terms: set[str]) -> dict[str, float]:
 
 
 _DEC_LINE_BONUS = (("decision:", 0.5), ("descartado:", -0.5))  # la decision es la respuesta; lo descartado, no
+_PIDE_PORQUE_RE = _lre(r"\b(?:por que|porque|motivo|razon(?:es)?|why|reason|cause)\b")
+_SUSTITUYE_DEC_RE = _lre(r"(?i)\.\s*(?:sustituye|reemplaza|replaces|supersedes)\s+(?:a\b|the\b).*$")
+_PIDE_HISTORICO_RE = _lre(r"\b(?:antes|anterior\w*|sustituy\w*|reemplaz\w*|previo\w*|antigu\w*|before|previous|former|replaced|old)\b")
 
 
 def pares_numero(query: str) -> list[tuple[str, set[str]]]:
@@ -4848,7 +7295,7 @@ def _tiene_par(texto_fold: str, pares: list[tuple[str, set[str]]]) -> bool:
 
 
 # Titulo de seccion con un dato propio: version, fecha o codigo ("2.6.3 · 25 de septiembre", "BRZ-1423").
-_DATO_TITULO = re.compile(r"\d+\.\d+(?:\.\d+)*|\d{4}-\d{2}-\d{2}|\b\d{1,2} de [a-z]+(?: de \d{4})?|[^\W\d_]+[-_]?\d+")
+_DATO_TITULO = _lre(r"\d+\.\d+(?:\.\d+)*|\d{4}-\d{2}-\d{2}|\b\d{1,2} de [a-z]+(?: de \d{4})?|[^\W\d_]+[-_]?\d+")
 
 
 _QV_CACHE: dict = {}
@@ -4899,7 +7346,7 @@ def _partir_fila(cabecera: str, fila: str, max_chars: int) -> list[tuple[str, st
     return [(_md_fila([cols[k] for k in [0] + g]), _md_fila([vals[k] for k in [0] + g])) for g in grupos]
 
 
-_PAR_RE = re.compile(r"^\s*([^:;|]{1,40}):\s*(.*?)\s*$")
+_PAR_RE = _lre(r"^\s*([^:;|]{1,40}):\s*(.*?)\s*$")
 
 
 def _pares(linea: str) -> list[tuple[str, str]] | None:
@@ -4936,7 +7383,7 @@ def _par_pedido_vacio(linea: str, terms: set[str]) -> bool:
 
 
 # Preguntas que piden varios hechos de una tabla: lista, todos, cuantos, cuales o "que" + plural.
-_LISTADO_RE = re.compile(r"\b(?:lista\w*|enumera\w*|relacion de|tod[oa]s|cuant[oa]s|cuales|list|all|every|how many|"
+_LISTADO_RE = _lre(r"\b(?:lista\w*|enumera\w*|relacion de|tod[oa]s|cuant[oa]s|cuales|list|all|every|how many|"
                          r"which \w+s|what \w+s|que [^\W\d_]{3,}s)\b")
 
 
@@ -4945,11 +7392,11 @@ def pide_listado(query: str) -> bool:
 
 
 # Condicion numerica de un listado: "superan los 1.200 TEU", "por debajo de 10 metros", "more than 50".
-_COND_RE = re.compile(r"\b(?P<op>superan?|supera|mas de|por encima de|mayor(?:es)? (?:de|que)|exceed\w*|over|more than|"
+_COND_RE = _lre(r"\b(?P<op>superan?|supera|mas de|por encima de|mayor(?:es)? (?:de|que)|exceed\w*|over|more than|"
                       r"above|greater than|por debajo de|menos de|inferior(?:es)? a|below|under|less than)\s+"
                       r"(?:(?:los|las|el|la|a|de|the)\s+)?(?P<n>\d{1,3}(?:\.\d{3})+|\d+(?:,\d+)?)\s*(?P<u>[^\W\d_]+)?")
 _MENOR = ("por debajo", "menos", "inferior", "below", "under", "less")
-_NUM_CELDA = re.compile(r"(?<![\d.,-])(\d{1,3}(?:\.\d{3})+|\d+(?:,\d+)?)(?![\d-])")
+_NUM_CELDA = _lre(r"(?<![\d.,-])(\d{1,3}(?:\.\d{3})+|\d+(?:,\d+)?)(?![\d-])")
 _SI = frozenset({"si", "yes", "x", "✓", "✔"})
 _NO = frozenset({"no", "-", "", "—", "–"})
 
@@ -5032,7 +7479,7 @@ def _en_foco(unidad: str, foco_f: str) -> bool:
 def _foco_reranker(ctx: Ctx, c: dict, query: str, terms: set[str]) -> str:
     """Trozo de la seccion que el reranker prefiere para la consulta ("" si cabe en un trozo o no hay reranker).
     Compara el trozo ya puntuado con los de mayor similitud y el de mas terminos, hasta FOCO_BUDGET."""
-    if "rer_text" not in c:
+    if "rer_text" not in c or c.get("kind") == "decision":
         return ""
     rer = get_reranker_ctx(ctx.cfg)
     if rer is None:
@@ -5051,8 +7498,15 @@ def _foco_reranker(ctx: Ctx, c: dict, query: str, terms: set[str]) -> str:
         por_sim = sorted(range(len(sims)), key=lambda k: -sims[k])[:FOCO_BUDGET - 1] if len(sims) == len(textos) else []
         elegidos = list(dict.fromkeys(por_sim + [lex]))
     notas: dict[int, float] = {}
-    if c["rer_text"] in textos:
-        notas[textos.index(c["rer_text"])] = c["score_sem"]
+    k0 = textos.index(c["rer_text"]) if c["rer_text"] in textos else -1
+    if k0 >= 0:
+        notas[k0] = c["score_sem"]
+        # Si el trozo ya puntuado lidera en similitud densa y en terminos lexicos, no hace falta re-puntuar
+        # el resto de trozos con el cross-encoder (ahorra ~2 llamadas ONNX por consulta ganadora).
+        if len(sims) == len(textos) and c["score_sem"] >= rer["mid"]:
+            hits_t = [_unit_hits(t, terms) for t in textos]
+            h0, s0 = hits_t[k0], sims[k0]
+            elegidos = [k for k in elegidos if k == k0 or hits_t[k] > h0 or sims[k] >= s0 - 0.03]
     pend = [k for k in elegidos if k not in notas]
     if pend:
         try:
@@ -5096,6 +7550,9 @@ def extract_passage(body: str, desc: str, terms: set[str], max_chars: int = ASK_
         line = re.sub(r"^#+\s*", "", line)
         if not line or not WORD_RE.search(re.sub(r"^[^:]{1,30}:", "", line)):
             continue  # vacia o solo una etiqueta ("Descartado:")
+        if (DEC_SIN_SUSTITUIDO_ON and fold(line).startswith("decision:")
+                and not (query and _PIDE_HISTORICO_RE.search(fold(query)))):
+            line = _SUSTITUYE_DEC_RE.sub(".", line)
         if cab and len(cab) + 1 + len(line) > max_chars:
             # Fila de tabla que no cabe junto a su cabecera: por grupos de columnas, cada uno con su parte de la
             # cabecera (sin los nombres de columna la fila no se entiende).
@@ -5157,6 +7614,22 @@ def extract_passage(body: str, desc: str, terms: set[str], max_chars: int = ASK_
         hits.append(round(h, 6))
     best_hits = max(hits)
     tied = [i for i, h in enumerate(hits) if h == best_hits]
+    # En parafrasis/bilingue sin solape lexico (best_hits <= 0.25, cubre el +0.2 de "Decision:"),
+    # priorizar las lineas que realmente traen el tipo/subtipo de dato pedido.
+    if CONSENSO_PARAFRASIS_ON and query and best_hits <= 0.25 and len(units) > 1:
+        sub_q = subtipo_pedido(query)
+        tipo_q = tipo_pedido(query)
+        qf_p = fold(query)
+        if not tipo_q and any(k in qf_p for k in ("fraction", "share", "percent", "porcentaje", "deductible", "franquicia")):
+            tipo_q = "cifra"
+        if sub_q:
+            con_sub = [i for i, u in enumerate(units) if hits[i] > -1e9 and cumple_subtipo(u, sub_q)]
+            if con_sub:
+                tied = con_sub
+        elif tipo_q:
+            con_t = [i for i, u in enumerate(units) if hits[i] > -1e9 and cumple_tipo(u, tipo_q)]
+            if con_t:
+                tied = con_t
     best = tied[0]
     if (len(tied) > 1 and sem is not None and query
             and not ((solo_titulo or ficha_exacta) and len(tied) == len(units))):
@@ -5216,8 +7689,17 @@ def extract_passage(body: str, desc: str, terms: set[str], max_chars: int = ASK_
         while j < len(units) and len(text) + 1 + len(units[j]) <= max_chars:
             text = f"{text} {units[j]}"
             j += 1
-    elif len(text) < 70 and best + 1 < len(units) and len(text) + 1 + len(units[best + 1]) <= max_chars:
+    elif ((len(text) < 70 or (CONSENSO_PARAFRASIS_ON and best_hits <= 0.25 and not solo_foco and not ventana))
+          and best + 1 < len(units) and len(text) + 1 + len(units[best + 1]) <= max_chars):
         text = f"{text} {units[best + 1]}"
+    if (DEC_PORQUE_ON and query and not solo_foco and not ventana
+            and fold(text).startswith("decision:") and _PIDE_PORQUE_RE.search(fold(query))):
+        pq = next((u for u in units if fold(u).startswith(("por que:", "motivo:", "razon:"))), "")
+        if pq and pq not in text:
+            if len(text) + 1 + len(pq) <= max(max_chars, ASK_HARD_CAP if max_chars > CITA_MAX_CHARS else max_chars):
+                text = f"{text} {pq}"
+            elif max_chars <= CITA_MAX_CHARS:
+                text = pq
     if ventana and not filas and not solo_titulo and best not in headers:
         cab = cab_of.get(best, "")
         cerca = [j for j in (range(len(units)) if dentro else (best - 1, best + 1))
@@ -5342,6 +7824,9 @@ _INTERROGATIVOS = frozenset({
 })
 
 
+_URL_MAIL_RE = _lre(r"\S+@\S+|https?://\S+|\bwww\.\S+")
+
+
 def _es_entidad(ctx: Ctx, tok: str, minimo: int = 2) -> bool:
     """Nombre propio del corpus: escrito con mayuscula en mitad de frase al menos `minimo` veces y nunca en minuscula."""
     if len(tok) < 3 or any(ch.isdigit() for ch in tok) or fold(tok) in _INTERROGATIVOS:
@@ -5352,20 +7837,24 @@ def _es_entidad(ctx: Ctx, tok: str, minimo: int = 2) -> bool:
     except sqlite3.OperationalError:
         return False
     rx = re.compile(r"(^|[^\w])(" + re.escape(fold(tok)) + r")(?!\w)", re.I | re.M)
-    cap = low = ini = 0
+    cap = ini = 0
     for row in rows:
-        text = strip_accents(" ".join(x or "" for x in row))  # sin acentos pero conservando mayusculas
-        text = re.sub(r"\S+@\S+|https?://\S+|\bwww\.\S+", " ", text)  # correos y webs van siempre en minuscula
+        text = strip_accents(" ".join(x for x in row if x))  # sin acentos pero conservando mayusculas
+        if "@" in text or "://" in text or "www." in text:
+            text = _URL_MAIL_RE.sub(" ", text)  # correos y webs van siempre en minuscula
         for mt in rx.finditer(text):
-            before = text[:mt.start(2)].rstrip(" \t\"'«(*-")
             if mt.group(2)[0].islower():
-                low += 1
-            elif not before or before[-1] in ".:!?¿¡\n#" or text[mt.start(2) - 1:mt.start(2)] == "\n":
+                return False  # una sola aparicion en minuscula ya descarta que sea nombre propio
+            pos = mt.start(2)
+            j = pos - 1
+            while j >= 0 and text[j] in " \t\"'«(*-":
+                j -= 1
+            if j < 0 or text[j] in ".:!?¿¡\n#" or (pos > 0 and text[pos - 1] == "\n"):
                 ini += 1  # inicio de frase o de linea: ahi la mayuscula no dice nada por si sola
             else:
                 cap += 1
     # minimo 1: el usuario ya la escribio con mayuscula; basta que el corpus nunca la escriba en minuscula.
-    return low == 0 and (cap >= minimo if minimo > 1 else cap + ini >= 1)
+    return cap >= minimo if minimo > 1 else cap + ini >= 1
 
 
 # En ingles los meses y los dias van con mayuscula; en espanol no, y "Abril" o "Mayo" pueden ser un nombre.
@@ -5476,12 +7965,12 @@ def _apellidos(query: str, ents: list[str]) -> set[str]:
 # "when" solo al principio o tras desde/hasta/para: en mitad de la frase suelen ser conjuncion ("que hago cuando...").
 # Primero las palabras interrogativas y despues los sustantivos: "desde cuando vale la tarifa" pide una fecha.
 _PIDE_TIPO = (
-    ("version", re.compile(r"\b(?:que|cual|which|what)\s+(?:version|release)\b")),
-    ("fecha", re.compile(r"(?:^|[¿¡]|\b(?:desde|hasta|para|since|until)\s)\s*(?:cuando|when)\b|"
+    ("version", _lre(r"\b(?:que|cual|which|what)\s+(?:version|release)\b")),
+    ("fecha", _lre(r"(?:^|[¿¡]|\b(?:desde|hasta|para|since|until)\s)\s*(?:cuando|when)\b|"
                          r"\b(?:que|what)\s+(?:dia|hora|mes|ano|day|time|month|year)\b")),
-    ("cifra", re.compile(r"\bcuant[oa]s?\b(?!\s+(?:a|antes|mas|menos)\b)|\bhow (?:much|many)\b")),
-    ("fecha", re.compile(r"\b(?:fecha|date)\b")),
-    ("cifra", re.compile(r"\b(?:importe|precio|coste|costo|cuesta|cuestan|tarifa|price|cost|costs|amount|fee)\b")),
+    ("cifra", _lre(r"\bcuant[oa]s?\b(?!\s+(?:a|antes|mas|menos)\b)|\bhow (?:much|many)\b")),
+    ("fecha", _lre(r"\b(?:fecha|date)\b")),
+    ("cifra", _lre(r"\b(?:importe|precio|coste|costo|cuesta|cuestan|tarifa|price|cost|costs|amount|fee)\b")),
 )
 _NUM_EN = {"one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve",
            "twenty", "hundred", "thousand", "dozen", "half"}
@@ -5501,33 +7990,90 @@ def tipo_pedido(query: str) -> str:
 # Premisa desmentida: la consulta da por hecho algo (sin negarlo ella misma) y la frase del pasaje que habla de eso
 # dice que no existe, se quito o ya no se hace. Marcas fijadas el 2026-12-09 solo con las baterias de desarrollo:
 # "nunca" se retiro porque alli limita reglas ("nunca mas de 48 h") y no niega que algo exista.
-_DESMIENTE_RE = re.compile(
+_DESMIENTE_RE = _lre(
     r"\b(?:no hay|ya no|no se (?:usa|hace|ofrece|imprime|traduce|cobra)|se elimin\w*|eliminad\w*|se quit\w*|"
     r"suprimid\w*|se suprim\w*|dej\w+ de|no existe\w*|cancelad\w*|se cancel\w*|no longer|removed|discontinued|"
     r"there is no|no (?:es|esta|son|estan) (?:disponible|vigente)\w*)\b")
 # Fase B (2026-12-10, desarrollo): el servicio existe pero no funciona ("la ruta no sale los sabados"). Solo
 # desmiente si la consulta usa ese mismo verbo: "a que hora abre ... y no sale ninguna ruta" no niega que abra.
-_DESMIENTE_VERBO_RE = re.compile(r"\b(?:no|(?:does|do) not)\s+(sale|salen|abre|abren|funciona|funcionan|circula|"
+_DESMIENTE_VERBO_RE = _lre(r"\b(?:no|(?:does|do) not)\s+(sale|salen|abre|abren|funciona|funcionan|circula|"
                                  r"circulan|opera|operan|atiende|atienden|run|runs|open|opens|operate|operates)\b")
-_CONSULTA_NIEGA_RE = re.compile(r"\b(?:no|ya no|nunca|sin|dej\w+ de|elimin\w*|quit\w*|not|no longer|never)\b")
+_CONSULTA_NIEGA_RE = _lre(r"\b(?:no|ya no|nunca|sin|dej\w+ de|elimin\w*|quit\w*|not|no longer|never)\b")
 # Ola 3 (idea 3): "sin" no niega ("el modo sin conexion" es un nombre), y "se retira" o "aplazado" desmienten.
-_CONSULTA_NIEGA_V2_RE = re.compile(r"\b(?:no|ya no|nunca|dej\w+ de|elimin\w*|quit\w*|retir\w*|aplaz\w*|not|no longer|"
+_CONSULTA_NIEGA_V2_RE = _lre(r"\b(?:no|ya no|nunca|dej\w+ de|elimin\w*|quit\w*|retir\w*|aplaz\w*|not|no longer|"
                                    r"never)\b")
-_DESMIENTE_V2_RE = re.compile(r"\b(?:se retir\w*|retirad[oa]s?|se aplaz\w*|aplazad[oa]s?)\b")
-_FRASE_RE = re.compile(r"(?<=[.!?;:|])\s+")
+_DESMIENTE_V2_RE = _lre(r"\b(?:se retir\w*|retirad[oa]s?|se aplaz\w*|aplazad[oa]s?)\b")
+# Ola 5 (PREMISA_V3_ON): "no tiene", "prohibido", "carece de" tambien desmienten una premisa positiva;
+# y una pregunta con premisa negativa ("¿Por que se elimino/suspendio/dejo de/denego X?") queda desmentida
+# si el pasaje afirma que X se mantiene, sigue, se celebro o fue concedida/aprobada.
+_DESMIENTE_V3_RE = _lre(
+    r"\b(?:no tiene\w*|prohibid[oa]s?|vetad[oa]s?|carece\w* de|no cuenta con|"
+    r"prohibited|forbidden|banned|does not have|has no)\b")
+_PREMISA_NEG_Q_RE = _lre(
+    r"\b(?:por que|porque|cuando|why|when)\b.*\b(?:"
+    r"elimin\w*|suprim\w*|suspend\w*|cancel\w*|retir\w*|dej\w+ de|deneg\w*|rechaz\w*|cerr\w*|prohib\w*|quit\w*|"
+    r"removed|cancelled|canceled|stopped|denied|banned|closed|discontinued)\b")
+_AFIRMA_V3_RE = _lre(
+    r"\b(?:se mantiene\w*|sigue\w*|se sigue\w*|rechaz\w* (?:retirar|quitar|eliminar|suprimir|cancelar)|"
+    r"se celebr\w* con normalidad|se celebr\w*|concedid[oa]s?|aprobad[oa]s?|continua\w*|permanece\w*|"
+    r"remains|continues|was granted|was approved|was held|still (?:produces|runs|operates|makes|keeps))\b")
+_ANTONIMOS_V3 = (("activad", "desactivad"), ("habilitad", "deshabilitad"))
+_PREMISA_WH_RE = _lre(r"\b(?:por que|porque|como|cuando|donde|quien(?:es)?|cuant[oa]s?|que|cual(?:es)?|why|how|when|where|who|what|which)\b")
+_SIN_EXCLUSION_RE = _lre(r"\bsin\s+([^\W\d_]{4,})")
+_FRASE_RE = _lre(r"(?<=[.!?;:|])\s+")
 
 
 def premisa_desmentida(query: str, passage: str) -> str:
     """Frase del pasaje que niega lo que la consulta da por hecho (comparte con ella una palabra), o ""."""
-    if not passage or (_CONSULTA_NIEGA_V2_RE if PREMISA_V2_ON else _CONSULTA_NIEGA_RE).search(fold(query)):
+    if not passage:
         return ""
-    toks = tokenize_query(query)
-    raices_q = {_stem(w) for w in WORD_RE.findall(fold(query))}
-    for frase in _FRASE_RE.split(fold(passage)):
-        niega = (_DESMIENTE_RE.search(frase) or (PREMISA_V2_ON and _DESMIENTE_V2_RE.search(frase))
-                 or any(_stem(m.group(1)) in raices_q for m in _DESMIENTE_VERBO_RE.finditer(frase)))
-        if niega and any(_unit_hits(frase, _query_terms([t], {})) for t in toks):
-            return frase.strip()
+    qf = fold(query)
+    pf = fold(passage)
+    # Premisa negativa en la pregunta ("¿Por que se elimino/suspendio/denego X?") desmentida por afirmacion en el pasaje.
+    if PREMISA_V3_ON and _PREMISA_NEG_Q_RE.search(qf):
+        if _AFIRMA_V3_RE.search(pf):
+            toks = tokenize_query(query)
+            for frase in _FRASE_RE.split(pf):
+                if _AFIRMA_V3_RE.search(frase) and any(_unit_hits(frase, _query_terms([t], {})) for t in toks):
+                    return frase.strip()
+        return ""
+    if any(k in qf for k in ("no", "nunca", "sin", "dej", "elimin", "quit", "retir", "aplaz", "never")):
+        if (_CONSULTA_NIEGA_V2_RE if PREMISA_V2_ON else _CONSULTA_NIEGA_RE).search(qf):
+            return ""
+    if any(k in pf for k in ("no ", "elimin", "quit", "suprim", "dej", "cancel", "remov", "discontin",
+                             "retir", "aplaz", "prohib", "vetad", "carec", "forbid", "banned", "has no",
+                             "desactiv", "deshabilit", "sin ")):
+        toks = tokenize_query(query)
+        raices_q = {_stem(w) for w in WORD_RE.findall(qf)}
+        sin_q = {_stem(m.group(1)) for m in re.finditer(r"\bsin\s+([^\W\d_]{3,})", qf)}
+        q_sin_alt = (" o " not in qf and not re.search(r"\bsi\s+(?:esta|sigue|es)\b", qf)
+                     and bool(_PREMISA_WH_RE.search(qf)))
+        toks_raices = {_stem(fold(t)) for t in toks if len(fold(t)) >= 4 and fold(t) not in _INTERROGATIVOS}
+        for frase in _FRASE_RE.split(pf):
+            m_v3 = _DESMIENTE_V3_RE.search(frase) if PREMISA_V3_ON else None
+            if m_v3 and sin_q:
+                # Si la consulta ya dice "sin <X>" ("limpiezas sin copago"), "no tiene(n) <X>" la confirma.
+                cola_v3 = frase[m_v3.end():m_v3.end() + 40]
+                if any(_stem(w) in sin_q for w in WORD_RE.findall(cola_v3)[:4]):
+                    m_v3 = None
+            ant_v3 = False
+            if PREMISA_V3_ON and q_sin_alt:
+                for pos_a, neg_b in _ANTONIMOS_V3:
+                    if re.search(rf"\b{pos_a}\w*", qf) and re.search(rf"(?<!no )\b{neg_b}\w*", frase):
+                        ant_v3 = True
+                        break
+            sin_excl_v3 = False
+            if PREMISA_V3_ON and not sin_q and "sin " in frase:
+                for ms in _SIN_EXCLUSION_RE.finditer(frase):
+                    if _stem(ms.group(1)) in toks_raices:
+                        sin_excl_v3 = True
+                        break
+            niega = (_DESMIENTE_RE.search(frase)
+                     or (PREMISA_V2_ON and _DESMIENTE_V2_RE.search(frase))
+                     or bool(m_v3) or ant_v3 or sin_excl_v3
+                     or any(_stem(m.group(1)) in raices_q for m in _DESMIENTE_VERBO_RE.finditer(frase)))
+            if niega and any(_unit_hits(frase, _query_terms([t], {})) for t in toks):
+                return frase.strip()
     return _par_contradicho(query, passage)
 
 
@@ -5565,17 +8111,23 @@ def cumple_tipo(texto: str, tipo: str) -> bool:
 # hora de reloj y "cuanto cuesta" un importe. Un pasaje con otra cifra ("24 pares", "13:30 del 23") no contesta, ni
 # siquiera con nota alta del reranker: se prueba otra seccion aceptada y, si ninguna lo trae, no se responde.
 _PIDE_SUBTIPO = (
-    ("hora", re.compile(r"\bque hora\b|\bwhat time\b")),
-    ("importe", re.compile(r"\bcuant[oa]s? (?:cuesta\w*|cobra\w*|vale\w*|se paga\w*|paga\w*)\b|"
+    ("hora", _lre(r"\bque hora\b|\bwhat time\b")),
+    ("importe", _lre(r"\bcuant[oa]s? (?:cuesta\w*|cobra\w*|vale\w*|se paga\w*|paga\w*)\b|"
                            r"\b(?:precio|importe|tarifa|coste|costo|price|cost|fee)s?\b|\bhow much (?:does|do|is|are)\b")),
 )
+_IMPORTE_V3 = _lre(
+    r"\bcuant[oa]s? (?:cost[oa]\w*|cobr[oa]\w*|val[io]\w*|se pag[ao]\w*|pag[ao]\w*|encarec\w*|gast[ao]\w*|abon[ao]\w*)\b"
+    r"|\bhow much (?:cheaper|more|less|did|was|were)\b")
+_PIDE_PUNTUACION = _lre(r"\b(?:puntuacion|calificacion|score|rating)\b")
 _NUM_RELOJ = "una|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|doce"
 _CUMPLE_SUBTIPO = {
-    "hora": re.compile(rf"\b\d{{1,2}}[:.h]\d{{2}}\b|\b\d{{1,2}} ?h\b|\b\d{{1,2}} ?(?:am|pm)\b|"
+    "hora": _lre(rf"\b\d{{1,2}}[:.h]\d{{2}}\b|\b\d{{1,2}} ?h\b|\b\d{{1,2}} ?(?:am|pm)\b|"
                        rf"\blas (?:\d{{1,2}}|{_NUM_RELOJ})\b|\bmediodia\b|\bmedianoche\b|\bnoon\b|\bmidnight\b"),
-    "importe": re.compile(r"\d[\d.,]*\s*(?:€|eur\b|euros?\b|\$|usd\b|£|centimos?\b)|(?:€|\$|£)\s?\d|"
+    "importe": _lre(r"\d[\d.,]*\s*(?:€|eur\b|euros?\b|\$|usd\b|£|centimos?\b)|(?:€|\$|£)\s?\d|"
                           r"\b(?:importe|precio|tarifa|coste|total|price|cost)\w*\s*:?\s*\d|"
                           r"\bgratis\b|\bgratuit\w*|\bsin coste\b|\bfree\b|\bno (?:se )?cobra\b"),
+    "puntuacion": _lre(r"\b(?:puntos?|ptos?|pts|estrellas?|stars?|puntuacion|calificacion|score|rating)\b"
+                       r"|\d\s*/\s*(?:5|10|100)\b|\bsobre\s+(?:5|10|100)\b"),
 }
 
 
@@ -5583,18 +8135,54 @@ _CUMPLE_SUBTIPO = {
 # pueden ser un banco, una gestoria o "dos mensualidades": la ablacion v1 perdio 3 aciertos con ellos) y solo si la
 # pregunta pide la cantidad ("cuanto", "que sueldo", "cual es la cuota").
 _IMPORTE_V2_NOMBRES = r"(?:sueldo|salario|cuota|honorario)s?"
-_IMPORTE_V2 = re.compile(rf"\b(?:cuant[oa]s?|how much)\b.*\b{_IMPORTE_V2_NOMBRES}\b|"
+_IMPORTE_V2 = _lre(rf"\b(?:cuant[oa]s?|how much)\b.*\b{_IMPORTE_V2_NOMBRES}\b|"
                          rf"\b(?:que|cual(?:es)?(?: es| son)?(?: el| la| los| las)?)\s+{_IMPORTE_V2_NOMBRES}\b")
 
 
 def subtipo_pedido(query: str) -> str:
-    """"hora", "importe" o "" (ver _PIDE_SUBTIPO)."""
+    """"hora", "importe", "puntuacion" o "" (ver _PIDE_SUBTIPO)."""
     f = fold(query)
+    if not any(k in f for k in ("hora", "time", "cuant", "precio", "importe", "tarifa", "cost", "price", "fee",
+                                "how much", "sueldo", "salario", "cuota", "honorario",
+                                "puntuacion", "calificacion", "score", "rating")):
+        return ""
     sub = next((t for t, rx in _PIDE_SUBTIPO if rx.search(f)), "")
-    if (not sub and IMPORTE_V2_ON and _IMPORTE_V2.search(f) and tipo_pedido(query) not in ("fecha", "version")
-            and not _QUIEN_RE.search(f)):
+    if not sub and IMPORTE_V3_ON and _IMPORTE_V3.search(f):
         sub = "importe"
+    if (not sub and IMPORTE_V2_ON and _IMPORTE_V2.search(f) and tipo_pedido(query) not in ("fecha", "version")
+            and not (("quien" in f or "who" in f) and _QUIEN_RE.search(f))):
+        sub = "importe"
+    if not sub and IMPORTE_V3_ON and _PIDE_PUNTUACION.search(f):
+        sub = "puntuacion"
     return sub
+
+
+_PERIODO_TARIFA = (
+    ("ano", _lre(r"\b(?:al ano|por ano|anual(?:es|mente)?|cada ano|per year|yearly|annual(?:ly)?)\b")),
+    ("mes", _lre(r"\b(?:al mes|por mes|mensual(?:es|mente)?|cada mes|per month|monthly)\b")),
+    ("dia", _lre(r"\b(?:al dia|por dia|diari[oa]s?|cada dia|per day|daily)\b")),
+    ("hora", _lre(r"\b(?:por hora|a la hora|cada hora|per hour|hourly)\b")),
+)
+_PIDE_FUTURO_RE = _lre(r"\b(?:proxim[oa]|siguiente|previst[oa]|programad[oa]|next|upcoming|scheduled)\b")
+_SOLO_PASADO_RE = _lre(r"\b(?:ultim[oa]|anterior|pasad[oa]|last|previous)\b")
+_MARCA_FUTURO_RE = _lre(r"\b(?:proxim[oa]|siguiente|previst[oa]|programad[oa]|pendiente|planificad[oa]|next|upcoming|scheduled)\b")
+
+
+def cumple_coherencia_temporal(texto: str, query: str, tipo: str, sub: str) -> bool:
+    """Coherencia de periodo en tarifas ("al ano" vs "al mes") y de direccion temporal ("proximo" vs "ultimo")."""
+    if not PERIODO_TARIFA_ON:
+        return True
+    qf, pf = fold(query), fold(texto)
+    if sub == "importe":
+        pq = next((k for k, rx in _PERIODO_TARIFA if rx.search(qf)), "")
+        if pq:
+            p_en_texto = {k for k, rx in _PERIODO_TARIFA if rx.search(pf)}
+            if p_en_texto and pq not in p_en_texto:
+                return False
+    if tipo == "fecha" and _PIDE_FUTURO_RE.search(qf) and not _SOLO_PASADO_RE.search(qf):
+        if _SOLO_PASADO_RE.search(pf) and not _MARCA_FUTURO_RE.search(pf):
+            return False
+    return True
 
 
 def cumple_subtipo(texto: str, sub: str) -> bool:
@@ -5604,7 +8192,7 @@ def cumple_subtipo(texto: str, sub: str) -> bool:
 # Ola 3 (idea 2), unidad contada: "cuantos/cuantas/how many <nombre>" pide un numero de ese nombre. El pasaje debe
 # traer un numero a 3 palabras o menos del nombre (o de su unidad); en una tabla basta el nombre en la cabecera y un
 # numero en la fila. Fijado con dev y el estres; no se aplica si la consulta va en otro idioma que la memoria.
-_CONTADO_RE = re.compile(r"\b(?:cuant[oa]s|how many)\s+([^\W\d_]{3,})")
+_CONTADO_RE = _lre(r"\b(?:cuant[oa]s|how many)\s+([^\W\d_]{3,})")
 _UNIDAD_FORMAS = {"dia": {"jornada", "d"}, "jornada": {"dia"}, "day": {"d"}, "hora": {"h"}, "hour": {"h"},
                   "minuto": {"min"}, "minute": {"min"}, "euro": {"eur"}, "metro": {"m2", "m"}, "kilometro": {"km"},
                   "kilo": {"kg"}}
@@ -5615,30 +8203,46 @@ _NUM_CONTADO = set(NUM_PALABRAS) | set(NUM_INGLES) | {"un", "una", "media", "med
 # Nombres genericos que el texto casi nunca repite ("cuantas personas" frente a "14 temporeros"): no se exigen.
 _CONTADO_GENERICO = frozenset({"persona", "personas", "gente", "people", "person", "empleados", "trabajadores",
                                "miembros", "cosas", "elementos", "unidades", "veces", "times", "items"})
+# Unidades de tiempo: admiten conversiones entre si ("cuantas semanas" <-> "175 dias"), pero siguen exigiendo
+# una unidad de tiempo en el pasaje (asi "cuantas horas" no acepta escalas "1/500").
+_TIEMPO_FORMAS = frozenset({"segundo", "segundos", "seg", "s", "minuto", "minutos", "min",
+                            "hora", "horas", "h", "hrs", "dia", "dias", "d", "jornada", "jornadas",
+                            "semana", "semanas", "mes", "meses", "ano", "anos",
+                            "second", "seconds", "minute", "minutes", "hour", "hours",
+                            "day", "days", "week", "weeks", "month", "months", "year", "years"})
 
 
 def unidad_pedida(ctx: Ctx | None, query: str) -> str:
     """Nombre contado que pide la consulta ("cuantos dias" -> "dias"), o "" (sin ella, generico o en otro idioma)."""
     if not UNIDAD_ON:
         return ""
-    m = _CONTADO_RE.search(fold(query))
+    f = fold(query)
+    if "cuant" not in f and "how many" not in f:
+        return ""
+    m = _CONTADO_RE.search(f)
     if not m or m.group(1) in _CONTADO_GENERICO:
         return ""
-    if ctx is not None:
+    if not UNIDAD_V2_ON and ctx is not None:
         iq, ic = idioma(query), idioma_corpus(ctx)
         if iq and ic and iq != ic:
             return ""
     return m.group(1)
 
 
-def cumple_unidad(texto: str, nombre: str) -> bool:
+def cumple_unidad(texto: str, nombre: str, query: str = "") -> bool:
     if not nombre:
         return True
+    if UNIDAD_V2_ON and query:
+        iq, ip = idioma(query), idioma(texto)
+        if iq and ip and iq != ip:
+            return True
     def singular(w: str) -> str:
         return w[:-2] if len(w) > 5 and w.endswith("es") else w[:-1] if len(w) > 3 and w.endswith("s") else w
 
     raiz = singular(nombre)
     formas = {nombre, raiz, _stem(nombre)} | _UNIDAD_FORMAS.get(raiz, set())
+    if UNIDAD_V2_ON and (nombre in _TIEMPO_FORMAS or raiz in _TIEMPO_FORMAS):
+        formas |= _TIEMPO_FORMAS
     toks = WORD_RE.findall(fold(texto.replace("|", " | ")))
 
     def es_num(w: str) -> bool:
@@ -5659,13 +8263,26 @@ def cumple_unidad(texto: str, nombre: str) -> bool:
 
 # Ola 3 (idea 2), persona: "quien/quienes/who" pide un nombre propio que no este en la consulta, o una organizacion o
 # un cargo. Las palabras con mayuscula al principio de frase no cuentan.
-_QUIEN_RE = re.compile(r"(?:^|[¿\s])(?:quien(?:es)?|who|whom)\b")
-_ORG_RE = re.compile(r"\b(?:s\.?l\.?|s\.?a\.?|gestoria|empresa|equipo|asesoria|mutua|banco|proveedor|taller|clinica|"
+_QUIEN_RE = _lre(r"(?:^|[¿\s])(?:quien(?:es)?|who|whom)\b")
+_QUE_ORG_RE = _lre(
+    r"\b(?:que|cual(?:es)?|which|what)\s+(?:constructora|empresa|firma|compania|proveedor\w*|distribuidor\w*|"
+    r"aseguradora|banco|entidad|estudio|gestoria|asesoria|mutua|company|firm|supplier|vendor|contractor)\b")
+_ORG_RE = _lre(r"\b(?:s\.?l\.?|s\.?a\.?|gestoria|empresa|equipo|asesoria|mutua|banco|proveedor|taller|clinica|"
                      r"departamento|servicio|responsable|coordinador\w*|direccion|director\w*|jefe|jefa|team|ltd|inc)\b")
 
 
 def pide_persona(query: str) -> bool:
-    return PERSONA_ON and _QUIEN_RE.search(fold(query)) is not None
+    if not PERSONA_ON:
+        return False
+    f = fold(query)
+    if ("quien" in f or "who" in f) and _QUIEN_RE.search(f) is not None:
+        return True
+    if PERSONA_V2_ON and any(k in f for k in ("constructora", "empresa", "firma", "compania", "proveedor",
+                                               "distribuidor", "aseguradora", "banco", "entidad", "estudio",
+                                               "gestoria", "asesoria", "mutua", "company", "firm", "supplier",
+                                               "vendor", "contractor")):
+        return _QUE_ORG_RE.search(f) is not None
+    return False
 
 
 def cumple_persona(texto: str, query: str) -> bool:
@@ -5685,10 +8302,10 @@ CITA_MAX_CHARS = 160  # linea del destino que se anade a un pasaje que remite a 
 # temporal se contesta con la entrada que toca por fecha, no por palabras: "antes de X" (la anterior a X), "dejamos
 # de X" (la siguiente), "en junio de 2026" (la vigente ese mes) o "cuando ..." (la del cambio y la anterior).
 CRONO_MIN = 3
-_CRONO_RE = re.compile(r"^\s*(?:[-*+]\s+)?(\d{4})-(\d{2})-(\d{2})\s*:\s*(\S.*?)\s*$")
-_CRONO_TITULO = re.compile(r"historial|cronolog|history|changelog|evolucion|cambios")
-_ANTES_RE = re.compile(r"\b(?:antes de(?:l| la| las| los| que)?|before)\s+(.+)$")
-_DESPUES_RE = re.compile(r"\b(?:dej\w+ de|despues de(?:l| la| las| los| que)?|tras|after|stopp?ed)\s+(.+)$")
+_CRONO_RE = _lre(r"^\s*(?:[-*+]\s+)?(\d{4})-(\d{2})-(\d{2})\s*:\s*(\S.*?)\s*$")
+_CRONO_TITULO = _lre(r"historial|cronolog|history|changelog|evolucion|cambios")
+_ANTES_RE = _lre(r"\b(?:antes de(?:l| la| las| los| que)?|before)\s+(.+)$")
+_DESPUES_RE = _lre(r"\b(?:dej\w+ de|despues de(?:l| la| las| los| que)?|tras|after|stopp?ed)\s+(.+)$")
 
 
 def cronologia(body: str, cabecera: str) -> list[tuple[str, str]]:
@@ -5788,9 +8405,12 @@ def seguir_cita(ctx: Ctx, c: dict, passage: str, query: str, terms: set[str],
                                           and cumple_subtipo(propio, sub))
     toks = {fold(t) for t in tokenize_query(query)} - _FUNC_ES - _FUNC_EN
     faltan = {t for t in toks if len(t) >= 3 and t not in _MARCAS_VIGENTE and not _unit_hits(propio, {t})}
+    busca_porque = DEC_PORQUE_ON and bool(_PIDE_PORQUE_RE.search(fold(query)))
     for ref, kind in refs:
         d, sucesora = _destino_cita(ctx, ref, kind, terms, c, tipo if sin_tipo else "", sub if sin_tipo else "")
-        if d is None or not (sin_tipo or (faltan and _unit_hits(
+        tiene_porque = (busca_porque and d is not None and d["kind"] == "decision"
+                        and bool(re.search(r"(?im)^[-*\s]*(?:por\s+qu[eé]|motivo|raz[oó]n)\s*:\s*\S", d["body"] or "")))
+        if d is None or not (sin_tipo or tiene_porque or (faltan and _unit_hits(
                 f"{d['title']} {d['description']} {d['section']} {d['body']}", faltan))):
             continue
         linea = extract_passage(d["body"], d["description"], terms, CITA_MAX_CHARS, query=query,
@@ -6115,7 +8735,8 @@ def _ask_pick(ctx: Ctx, query: str, limit: int, max_chars: int, guard: list[str]
                     continue
                 # Idea 2: unidad contada y persona, igual de estrictos que el subtipo.
                 if (not desmiente and not filas_listado
-                        and not (cumple_unidad(p_dato, uni) and (not persona or cumple_persona(p_dato, query)))):
+                        and not (cumple_unidad(p_dato, uni, query) and (not persona or cumple_persona(p_dato, query))
+                                 and cumple_coherencia_temporal(p_dato, query, tipo, sub))):
                     sin_tipo = True
                     continue
                 if HABLANTE_ON and not desmiente and otro_hablante(ctx, c, query, p_dato):
@@ -6125,7 +8746,7 @@ def _ask_pick(ctx: Ctx, query: str, limit: int, max_chars: int, guard: list[str]
                     # pedido y el reranker le da al menos nota media; la linea vigente, solo con nota alta.
                     if not (not c.get("vigente") and c.get("score_sem", float("-inf")) >= c.get("atajo_mid", float("inf"))
                             and cumple_tipo(p_dato, tipo) and cumple_subtipo(p_dato, sub)
-                            and cumple_unidad(p_dato, uni) and (not persona or cumple_persona(p_dato, query))):
+                            and cumple_unidad(p_dato, uni, query) and (not persona or cumple_persona(p_dato, query))):
                         c["firme"] = False
                 if LISTADO_BLOQUES_ON and destino is None and pide_bloques(query, ids):
                     p = agregar_bloques(ctx, c, p, query)
@@ -6282,6 +8903,13 @@ def _texto_zona_gris(cands: list[dict]) -> str:
         for i, z in enumerate(cands, 1)])
 
 
+def ask_solo_lectura_en_proceso(root: Path, query: str, limit: int = 3, max_chars: int = ASK_MAX_CHARS,
+                                alts: list[str] | None = None) -> dict:
+    """Consulta lexica estrictamente solo lectura en proceso (thread-safe, sin mutar os.environ ni escribir)."""
+    with Ctx(root, index=False, solo_lectura=True, sin_semantico=True) as ctx:
+        return ask_ctx(ctx, query, limit, max_chars, alts)
+
+
 def ask(root: Path, query: str, limit: int = 3, max_chars: int = ASK_MAX_CHARS, alts: list[str] | None = None,
         lista: bool = False) -> dict:
     """Flujo real de `mem.py ask`: una busqueda y el pasaje del primer resultado. `alts` son reformulaciones de la
@@ -6306,6 +8934,8 @@ def ask_ctx(ctx: Ctx, query: str, limit: int = 3, max_chars: int = ASK_MAX_CHARS
     lista = bool(lista) and LISTA_ON
     clave = _clave_respuesta(ctx, query, limit, max_chars, alts, lista) if cache else None
     if clave is not None and clave in _CACHE_RESPUESTAS:
+        import copy
+
         t, guardada = _CACHE_RESPUESTAS[clave]
         if time.monotonic() - t <= CACHE_RESPUESTAS_TTL:
             _CACHE_RESPUESTAS.move_to_end(clave)
@@ -6313,6 +8943,8 @@ def ask_ctx(ctx: Ctx, query: str, limit: int = 3, max_chars: int = ASK_MAX_CHARS
         del _CACHE_RESPUESTAS[clave]
     out = _ask_ctx(ctx, query, limit, max_chars, alts, lista)
     if clave is not None and not out["meta"].get("semantica_error") and out["meta"].get("semantica") != "error":
+        import copy
+
         _CACHE_RESPUESTAS[clave] = (time.monotonic(), copy.deepcopy(out))
         while len(_CACHE_RESPUESTAS) > CACHE_RESPUESTAS_MAX:
             _CACHE_RESPUESTAS.popitem(last=False)
@@ -6334,6 +8966,8 @@ def _clave_respuesta(ctx: Ctx, query: str, limit: int, max_chars: int, alts, lis
         filas += ctx.conn.execute("SELECT key, value, '', '' FROM meta ORDER BY key").fetchall()
     except sqlite3.Error:
         return None
+    import hashlib
+
     huella = hashlib.sha1("|".join(":".join(map(str, f)) for f in filas).encode("utf-8")).hexdigest()
     cfg = json.dumps(ctx.cfg, sort_keys=True, default=str) if isinstance(ctx.cfg, dict) else repr(ctx.cfg)
     entorno = tuple(os.environ.get(k, "") for k in ("MEM_NO_SEMANTIC", "MEM_CONFORMAL", "MEM_SEMANTIC_MODEL",
@@ -6617,8 +9251,8 @@ def expand_doc(root: Path, doc_id: str, query: str = "", max_chars: int = 0) -> 
         return expand_ctx(ctx, doc_id, query, max_chars)
 
 
-_PREMISA_RE = re.compile(r"^\s*(?:[-*+]\s*)?\**\s*premisa falsa\s*\**\s*:")
-_CORRECCION_RE = re.compile(r"^\s*(?:[-*+]\s*)?\**\s*correccion\s*\**\s*:")
+_PREMISA_RE = _lre(r"^\s*(?:[-*+]\s*)?\**\s*premisa falsa\s*\**\s*:")
+_CORRECCION_RE = _lre(r"^\s*(?:[-*+]\s*)?\**\s*correccion\s*\**\s*:")
 
 
 def _norm_pregunta(texto: str) -> str:
@@ -6761,6 +9395,8 @@ LOG_MAX_BYTES = 1024 * 1024
 
 
 def _query_hash(query: str) -> str:
+    import hashlib
+
     return hashlib.sha256(" ".join(fold(query).split()).encode("utf-8")).hexdigest()[:12]
 
 
@@ -6877,7 +9513,9 @@ def confirm_note(root: Path, note_ref: str, autor: str = "") -> str:
     if target.suffix.lower() != ".md" or not any(is_within(target, a) for a in allowed):
         raise PermissionError(f"Solo se confirman notas .md de memoria/notas o de extra_dirs: {note_ref}")
     hoy = time.strftime("%Y-%m-%d")
-    head = git_cmd(get_code_repo(root_r, cfg), "rev-parse", "--short", "HEAD")
+    _code_repo = get_code_repo(root_r, cfg)
+    _sha = _git_head_sha(_code_repo)
+    head = _sha[:7] if _sha else git_cmd(_code_repo, "rev-parse", "--short", "HEAD")
     with lock_for(root_r, "datos"):
         raw, bom = read_text_strict(target)
         fm = re.match(r"\A---[ \t]*\r?\n(.*?)^---[ \t]*\r?$", raw, re.S | re.M)
@@ -6917,6 +9555,8 @@ def confirm_note(root: Path, note_ref: str, autor: str = "") -> str:
 
 
 def inbox_add(root: Path, agent: str, section: str, text: str) -> Path:
+    import secrets
+
     inbox_dir = mem_dir(root) / "inbox"
     safe_agent = re.sub(r"[^a-zA-Z0-9_-]", "", agent) or "agente"
     safe_section = re.sub(r"[\r\n]+", " ", section).strip() or "General"
@@ -6991,18 +9631,70 @@ def boot_check(root: Path) -> dict:
     }
 
 
-def check_code_drift(root: Path, max_commits: int = 5) -> list[str]:
-    cfg = load_config(root)
-    code_repo = get_code_repo(root, cfg)
+def _check_code_drift_fast(root: Path, code_repo: Path, max_commits: int) -> tuple[bool, list[str], int, str]:
+    """Comprueba drift sin lanzar git si reflog o la cache (head_sha, since_ts, max_commits) ya deciden.
+    Devuelve (resuelto, commits, since_ts, head_sha)."""
     if not (code_repo / ".git").exists():
-        return []
-    estados = list((root / "memoria").glob("estado*.md"))
-    if not estados:
-        return []
-    since_ts = max(int(f.stat().st_mtime) for f in estados) + 120
+        return True, [], 0, ""
+    mem_p = root / "memoria"
+    since_ts = -1
+    try:
+        with os.scandir(mem_p) as it:
+            for e in it:
+                if e.name.startswith("estado") and e.name.endswith(".md") and e.is_file():
+                    ts = int(e.stat().st_mtime)
+                    if ts > since_ts:
+                        since_ts = ts
+    except OSError:
+        return True, [], 0, ""
+    if since_ts < 0:
+        return True, [], 0, ""
+    since_ts += 120
+    head_sha = _git_head_sha(code_repo)
+    if head_sha:
+        reflog = _git_reflog_head_ts(code_repo)
+        if reflog is not None and reflog[0] == head_sha and reflog[1] < since_ts:
+            return True, [], since_ts, head_sha
+        cache_p = root / "memoria" / ".mem" / "git-arranque.json"
+        try:
+            cached = json.loads(cache_p.read_text(encoding="utf-8"))
+            if (isinstance(cached, dict) and cached.get("head") == head_sha
+                    and cached.get("since") == since_ts and cached.get("n") == max_commits
+                    and isinstance(cached.get("out"), list)):
+                return True, list(cached["out"]), since_ts, head_sha
+        except (OSError, ValueError):
+            pass
+    return False, [], since_ts, head_sha
+
+
+def _trunc_commit_line(line: str, limit: int = 76) -> str:
+    return line if len(line) <= limit else (line[:limit - 1].rstrip() + "…")
+
+
+def _check_code_drift_git(root: Path, code_repo: Path, since_ts: int, max_commits: int, head_sha: str) -> list[str]:
     out = git_cmd(code_repo, "log", f"--since=@{since_ts}", f"-n{max_commits}", "--pretty=format:%h %ad %s",
                   "--date=short", "--", ".", ":(exclude)memoria")
-    return [line.strip() for line in out.splitlines() if line.strip()] if out else []
+    commits = [_trunc_commit_line(line.strip()) for line in out.splitlines() if line.strip()] if out else []
+    if head_sha and os.environ.get("MEM_SOLO_LECTURA") != "1":
+        cache_p = root / "memoria" / ".mem" / "git-arranque.json"
+        try:
+            cache_p.parent.mkdir(parents=True, exist_ok=True)
+            cache_p.write_text(
+                json.dumps({"head": head_sha, "since": since_ts, "n": max_commits, "out": commits}, ensure_ascii=False),
+                encoding="utf-8",
+            )
+        except OSError:
+            pass
+    return commits
+
+
+def check_code_drift(root: Path, max_commits: int = 5, _cfg: dict | None = None) -> list[str]:
+    cfg = load_config(root) if _cfg is None else _cfg
+    code_repo = get_code_repo(root, cfg)
+    resuelto, commits, since_ts, head_sha = _check_code_drift_fast(root, code_repo, max_commits)
+    if resuelto:
+        return commits
+    return _check_code_drift_git(root, code_repo, since_ts, max_commits, head_sha)
 
 
 def _porcelain_paths(line: str) -> list[str]:
@@ -7013,13 +9705,15 @@ def _porcelain_paths(line: str) -> list[str]:
     return [p.strip().strip('"') for p in m.group(1).split(" -> ") if p.strip()]
 
 
-def check_uncommitted_changes(root: Path, max_files: int = 5) -> dict:
-    cfg = load_config(root)
+def check_uncommitted_changes(root: Path, max_files: int = 5, _cfg: dict | None = None) -> dict:
+    cfg = load_config(root) if _cfg is None else _cfg
     code_repo = get_code_repo(root, cfg)
     if not (code_repo / ".git").exists():
         return {"total": 0, "archivos": []}
     archivos = []
-    for line in git_cmd(code_repo, "status", "--porcelain").splitlines():
+    # --no-renames y :(exclude)memoria evitan detectar renombres y escanear memoria/ (~20 ms menos en Windows).
+    for line in git_cmd(code_repo, "-c", "core.fscache=true", "status", "--porcelain", "--no-renames",
+                        "--", ".", ":(exclude)memoria").splitlines():
         paths = [p[2:] if p.startswith("./") else p for p in _porcelain_paths(line)]
         if paths and not all(p.startswith("memoria/") for p in paths):
             archivos.append(paths[-1])
@@ -7036,11 +9730,31 @@ def _run_startup(root: Path) -> dict:
     if flushed:
         trigger_cloud_sync(root, "push")  # estado.md cambio aqui: que suba como cualquier otra edicion
         avisos.append(f"Integrados {flushed} avisos pendientes de chats paralelos en memoria/estado.md.")
-    drift = check_code_drift(root, max_commits=4)
+    cfg = load_config(root)
+    code_repo = get_code_repo(root, cfg)
+    if (code_repo / ".git").exists():
+        resuelto, drift, since_ts, head_sha = _check_code_drift_fast(root, code_repo, 4)
+        if resuelto:
+            unc = check_uncommitted_changes(root, 5, cfg)
+        else:
+            # Solo crea un hilo ligero si drift realmente necesita lanzar git log.
+            import threading
+
+            drift_box: list[list[str]] = [[]]
+            th = threading.Thread(
+                target=lambda: drift_box.__setitem__(0, _check_code_drift_git(root, code_repo, since_ts, 4, head_sha)),
+                daemon=True,
+            )
+            th.start()
+            unc = check_uncommitted_changes(root, 5, cfg)
+            th.join()
+            drift = drift_box[0]
+    else:
+        drift = []
+        unc = {"total": 0, "archivos": []}
     if drift:
         avisos.append("Commits de codigo posteriores a memoria/estado.md (revisar si el estado se quedo atras):\n"
-                      + "\n".join(f"  - {c}" for c in drift))
-    unc = check_uncommitted_changes(root, max_files=5)
+                      + "\n".join(f"  - {_trunc_commit_line(c)}" for c in drift))
     if unc["total"]:
         resto = unc["total"] - len(unc["archivos"])
         lista = ", ".join(unc["archivos"]) + (f" +{resto} mas" if resto else "")
@@ -7188,7 +9902,7 @@ def find_missing_referenced_paths(root: Path, cfg: dict) -> list[str]:
 # "<fuente>:<bytes>:<sha256>" del archivo del que salio. Si el archivo ya no empieza por esos mismos bytes (se edito
 # o se borro algo), la nota sale [REVISAR]; nunca se reescribe. Que solo crezca por el final (chat o sesion con
 # mensajes nuevos) no cuenta como cambio.
-_FUENTE_SHA_ITEM_RE = re.compile(r"""^[ \t]*-[ \t]*["']?([a-z0-9][a-z0-9-]*):(\d+):([0-9a-f]{64})["']?[ \t]*\r?$""")
+_FUENTE_SHA_ITEM_RE = _lre(r"""^[ \t]*-[ \t]*["']?([a-z0-9][a-z0-9-]*):(\d+):([0-9a-f]{64})["']?[ \t]*\r?$""")
 
 
 def fuente_sha_items(raw: str) -> list[tuple[str, int, str]]:
@@ -7211,6 +9925,8 @@ def fuente_sha_items(raw: str) -> list[tuple[str, int, str]]:
 
 def huella_prefijo(ruta: Path, n: int | None = None) -> str:
     """sha256 de los `n` primeros bytes del archivo (o de todo si n es None), leyendo por bloques."""
+    import hashlib
+
     h, falta = hashlib.sha256(), n
     with open(ruta, "rb") as fh:
         while falta is None or falta > 0:
@@ -7373,6 +10089,8 @@ def cloud_pending_path(root: Path) -> Path:
 
 
 def mark_cloud_pending(root: Path) -> None:
+    import secrets
+
     write_atomic(cloud_pending_path(root), json.dumps({"ts": time.time(), "n": secrets.token_hex(4)}) + "\n")
 
 
@@ -7403,6 +10121,8 @@ def trigger_cloud_sync(root: Path, direction: str) -> str:
     if certeza_py is None:
         return ""
     base = [sys.executable, str(certeza_py), "nube", "sync", "--carpeta", str(root), "--silencioso"]
+    import subprocess
+
     if direction == "pull":
         try:
             r = subprocess.run(base + ["--direccion", "pull", "--plazo", "5"], capture_output=True, text=True,
@@ -7616,6 +10336,26 @@ importa `re` con un nombre propio.
 """
 import re as _privacidad_re
 
+
+class _PrivacidadLRE:
+    __slots__ = ("_p", "_f", "_r")
+
+    def __init__(self, p: str, f: int = 0):
+        self._p, self._f, self._r = p, f, None
+
+    def _g(self):
+        if self._r is None:
+            self._r = _privacidad_re.compile(self._p, self._f)
+        return self._r
+
+    def search(self, *a, **k): return self._g().search(*a, **k)
+    def match(self, *a, **k): return self._g().match(*a, **k)
+    def fullmatch(self, *a, **k): return self._g().fullmatch(*a, **k)
+    def findall(self, *a, **k): return self._g().findall(*a, **k)
+    def finditer(self, *a, **k): return self._g().finditer(*a, **k)
+    def sub(self, *a, **k): return self._g().sub(*a, **k)
+
+
 # Perfiles con datos de clientes o de terceros: ahi un dato personal en la memoria retiene la subida a la nube.
 PRIVACIDAD_PERFILES_REGULADOS = frozenset({"despacho", "consultoria"})
 PRIVACIDAD_LETRAS_DNI = "TRWAGMYFPDXBNJZSQVHLCKE"
@@ -7623,15 +10363,15 @@ PRIVACIDAD_LETRAS_DNI = "TRWAGMYFPDXBNJZSQVHLCKE"
 PRIVACIDAD_DOMINIOS_RESERVADOS = ("example.com", "example.org", "example.net")
 PRIVACIDAD_TLD_RESERVADOS = frozenset({"example", "test", "invalid", "localhost"})
 
-PRIVACIDAD_TARJETA = _privacidad_re.compile(r"(?<![\w\[-])(?:\d[ -]?){12,18}\d(?![\w-])")
-PRIVACIDAD_IBAN = _privacidad_re.compile(
+PRIVACIDAD_TARJETA = _PrivacidadLRE(r"(?<![\w\[-])(?:\d[ -]?){12,18}\d(?![\w-])")
+PRIVACIDAD_IBAN = _PrivacidadLRE(
     r"(?<![\w\[])[A-Z]{2}\d{2}(?:[ -]?[A-Z0-9]{4}){2,7}(?:[ -]?[A-Z0-9]{1,3})?(?![\w])", _privacidad_re.I)
-PRIVACIDAD_DNI = _privacidad_re.compile(r"(?<![\w\[])(\d{8})[ -]?([A-Za-z])(?![\w])")
-PRIVACIDAD_NIE = _privacidad_re.compile(r"(?<![\w\[])([XYZxyz])[ -]?(\d{7})[ -]?([A-Za-z])(?![\w])")
-PRIVACIDAD_CIF = _privacidad_re.compile(r"(?<![\w\[])([ABCDEFGHJNPQRSUVW])[ -]?(\d{7})[ -]?([0-9A-J])(?![\w])")
-PRIVACIDAD_EMAIL = _privacidad_re.compile(
+PRIVACIDAD_DNI = _PrivacidadLRE(r"(?<![\w\[])(\d{8})[ -]?([A-Za-z])(?![\w])")
+PRIVACIDAD_NIE = _PrivacidadLRE(r"(?<![\w\[])([XYZxyz])[ -]?(\d{7})[ -]?([A-Za-z])(?![\w])")
+PRIVACIDAD_CIF = _PrivacidadLRE(r"(?<![\w\[])([ABCDEFGHJNPQRSUVW])[ -]?(\d{7})[ -]?([0-9A-J])(?![\w])")
+PRIVACIDAD_EMAIL = _PrivacidadLRE(
     r"(?<![\w.+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")
-PRIVACIDAD_TELEFONO = _privacidad_re.compile(
+PRIVACIDAD_TELEFONO = _PrivacidadLRE(
     r"(?<![\w+\[])(?:(?:\+|00)\d{2,3}[ .-]?(?:\d[ .-]?){6,11}\d|[6-9](?:[ .-]?\d){8})(?![\w])")
 
 
@@ -7850,6 +10590,7 @@ def politica_activar(*roots) -> str:
 def politica_desactivar() -> None:
     """Quita la guarda y deja el proceso como estaba (para pruebas y para quien incrusta el motor)."""
     import socket
+    import subprocess
 
     orig = _POLITICA_ESTADO["originales"]
     if orig is not None:
@@ -7869,6 +10610,7 @@ def politica_desactivar() -> None:
 
 def politica_guarda_activa() -> bool:
     import socket
+    import subprocess
 
     orig = _POLITICA_ESTADO["originales"]
     return bool(orig) and getattr(socket.socket.connect, "_politica", False) \
@@ -7986,6 +10728,7 @@ def politica_comprobar_subproceso(args, executable=None) -> None:
 
 def _politica_instalar_guarda() -> None:
     import socket
+    import subprocess
 
     if _POLITICA_ESTADO["originales"] is not None:
         return
@@ -8110,13 +10853,13 @@ Prefijo reservado: todo nombre de nivel superior de este modulo empieza por `tem
 entre modulos. Los subcomandos y opciones nuevos se registran en _EXTENSIONES_CLI y los avisos de arranque
 en _AL_ARRANCAR (motor/_cabecera.py), sin tocar motor/cli.py.
 """
-TEMPORAL_FECHA_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
-TEMPORAL_COMMIT_RE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+TEMPORAL_FECHA_RE = _lre(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+TEMPORAL_COMMIT_RE = _lre(r"[0-9a-f]{40}|[0-9a-f]{64}")
 TEMPORAL_TEXTO = frozenset({".md", ".txt", ".csv", ".tsv"})
 TEMPORAL_MAX_BYTES = 5 * 1024 * 1024
 TEMPORAL_CANDIDATOS = 5
 TEMPORAL_GIT_PLAZO = 5
-TEMPORAL_CORTES_RE = re.compile(r"\s*(?:\[…\]|…|\.\.\.)\s*")
+TEMPORAL_CORTES_RE = _lre(r"\s*(?:\[…\]|…|\.\.\.)\s*")
 TEMPORAL_SIN_VERSION = {
     "sin_git": "el proyecto no tiene historial de Git",
     "sin_historial": "Git no guarda ninguna versión de esa fecha o anterior",
@@ -8213,6 +10956,8 @@ def _temporal_git(root: Path, *args: str) -> bytes | None:
         return None
     cmd = [git, "--literal-pathspecs", "-c", "log.showSignature=false", "-c", "core.quotepath=off",
            "-C", str(root), *args]
+    import subprocess
+
     try:
         r = subprocess.run(cmd, capture_output=True, stdin=subprocess.DEVNULL, timeout=TEMPORAL_GIT_PLAZO,
                            env=dict(os.environ, GIT_TERMINAL_PROMPT="0", GIT_OPTIONAL_LOCKS="0"))
@@ -8363,6 +11108,8 @@ def temporal_ask(root: Path, query: str, a_fecha: str, limit: int = 3, max_chars
 
 
 def _temporal_tipo_fecha(valor: str) -> str:
+    import argparse
+
     try:
         return temporal_validar_fecha(valor)
     except ValueError as exc:
@@ -8422,7 +11169,7 @@ CAPA_TIMEOUT = 3.0
 CAPA_TIMEOUT_MAX = 10.0
 CAPA_RESPUESTA_MAX = 256 * 1024
 CAPA_TEXTO_MAX = 8 * 1024
-_CAPA_CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+_CAPA_CONTROL_RE = _lre(r"[\x00-\x08\x0b-\x1f\x7f]")
 
 
 def capa_config(root, cfg: dict | None = None) -> dict:
@@ -8484,6 +11231,8 @@ def _capa_clave_no_permitida(ruta: Path) -> str:
 
 
 def _capa_validar_equipo(root: Path, eq: dict) -> dict:
+    import urllib.parse
+
     url = str(eq.get("url") or "").strip().rstrip("/")
     parte = urllib.parse.urlsplit(url)
     error = ""
@@ -8616,6 +11365,8 @@ def capa_equipo_expand(root, eq: dict, ident: str, query: str = "") -> str:
 
 def capa_en_hilo(fn, timeout: float):
     """Lanza fn() en un hilo y devuelve esperar() -> resultado o None si no acabo a tiempo (nunca bloquea mas)."""
+    import threading
+
     caja: dict = {}
     hilo = threading.Thread(target=lambda: caja.update(r=fn()), daemon=True)
     hilo.start()
@@ -8751,6 +11502,8 @@ def _capa_git_no_ignora(root: Path, carpeta: Path) -> bool:
     git = exe_sin_cwd("git")  # motor/util.py: en Windows, nunca un git.exe de la carpeta actual
     if git is None:
         return False
+    import subprocess
+
     try:
         r = subprocess.run([git, "-C", str(root), "check-ignore", "-q", str(carpeta)], capture_output=True,
                            timeout=5)
@@ -8798,8 +11551,8 @@ en _AL_ARRANCAR (motor/_cabecera.py), sin tocar motor/cli.py.
 RECIBO_MAX_BYTES = 400
 RECIBO_HUELLA_HEX = 16
 RECIBO_FRASE_MAX = 300
-RECIBO_CORTES_RE = re.compile(r"\s*(?:\[…\]|…|\.\.\.|\r?\n)\s*")
-RECIBO_PALABRA_RE = re.compile(r"\w{3,}")
+RECIBO_CORTES_RE = _lre(r"\s*(?:\[…\]|…|\.\.\.|\r?\n)\s*")
+RECIBO_PALABRA_RE = _lre(r"\w{3,}")
 
 
 def _recibo_frase_entera(texto: str, i: int, j: int) -> tuple[int, int]:
@@ -8852,6 +11605,8 @@ def recibo_de_bytes(rel: str, data: bytes, pasaje: str) -> str:
     """Linea `[RECIBO] archivo:Ln sha256:<16 hex> "frase"` de como mucho RECIBO_MAX_BYTES. La frase es un tramo
     contiguo de `data` (recortado por el final si no cabe); sin frase localizable o con un archivo que no es UTF-8
     (p. ej. .docx) el recibo dice `sin frase verificable` y conserva archivo y huella."""
+    import hashlib
+
     huella = hashlib.sha256(data).hexdigest()[:RECIBO_HUELLA_HEX]
     rel = re.sub(r"[\x00-\x1f\x7f]", "", str(rel).replace("\\", "/"))
     if len(rel.encode("utf-8")) > 200:
@@ -9294,8 +12049,184 @@ def _print_post_tool_context(text: str) -> None:
     print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": text}}))
 
 
+class _FastArgs:
+    __slots__ = ("root", "cmd", "query", "id", "path", "limit", "max_chars", "json", "alt",
+                 "include_overturned", "idle", "stop", "solo_avisos",
+                 "title", "decision", "discarded", "why", "paths", "old_id", "responde_a",
+                 "autor", "agente", "modelo", "canal", "confianza")
+
+    def __init__(self, **kw):
+        for k in self.__slots__:
+            setattr(self, k, kw.get(k))
+
+
+def _fast_parse_cli(argv: list[str]) -> _FastArgs | None:
+    """Camino rapido sin importar argparse ni _colorize para los subcomandos mas frecuentes."""
+    if not argv or "-h" in argv or "--help" in argv:
+        return None
+    i = 0
+    root_arg = None
+    if argv[0] == "--root" and len(argv) >= 3:
+        root_arg = Path(argv[1])
+        i = 2
+    elif argv[0].startswith("--root="):
+        root_arg = Path(argv[0][7:])
+        i = 1
+    if i >= len(argv):
+        return None
+    cmd = argv[i]
+    rest = argv[i + 1:]
+    if cmd == "_semantic-worker":
+        idle = _WORKER_IDLE_DEFAULT
+        stop = False
+        j = 0
+        while j < len(rest):
+            tok = rest[j]
+            if tok == "--stop":
+                stop = True
+                j += 1
+            elif tok == "--idle" and j + 1 < len(rest):
+                try:
+                    idle = float(rest[j + 1])
+                except ValueError:
+                    return None
+                j += 2
+            else:
+                return None
+        return _FastArgs(root=root_arg, cmd=cmd, idle=idle, stop=stop)
+    if cmd == "arranque":
+        solo_avisos = False
+        as_json = False
+        for tok in rest:
+            if tok == "--solo-avisos":
+                solo_avisos = True
+            elif tok == "--json":
+                as_json = True
+            else:
+                return None
+        return _FastArgs(root=root_arg, cmd=cmd, solo_avisos=solo_avisos, json=as_json)
+    if cmd == "session-start":
+        if rest:
+            return None
+        return _FastArgs(root=root_arg, cmd=cmd)
+    if cmd in ("decide", "supersede"):
+        old_id = ""
+        j = 0
+        if cmd == "supersede":
+            if not rest or rest[0].startswith("-"):
+                return None
+            old_id = rest[0]
+            j = 1
+        vals = {"title": "", "decision": "", "discarded": "", "why": "", "responde_a": "",
+                "autor": "", "agente": "", "modelo": "", "canal": "", "confianza": ""}
+        paths: list[str] = []
+        opt_map = {"--title": "title", "--decision": "decision", "--discarded": "discarded",
+                   "--why": "why", "--responde-a": "responde_a", "--autor": "autor",
+                   "--agente": "agente", "--modelo": "modelo", "--canal": "canal", "--confianza": "confianza"}
+        while j < len(rest):
+            tok = rest[j]
+            if tok in opt_map and j + 1 < len(rest):
+                vals[opt_map[tok]] = rest[j + 1]
+                j += 2
+            elif tok == "--paths":
+                j += 1
+                while j < len(rest) and not rest[j].startswith("-"):
+                    paths.append(rest[j])
+                    j += 1
+            else:
+                return None
+        if not vals["title"] or not vals["decision"]:
+            return None
+        if vals["canal"] and vals["canal"] not in PROCEDENCIA_CANALES:
+            return None
+        if vals["confianza"] and vals["confianza"] not in PROCEDENCIA_CONFIANZAS:
+            return None
+        return _FastArgs(root=root_arg, cmd=cmd, old_id=old_id, paths=paths, **vals)
+    if cmd not in ("ask", "search", "for-file", "expand"):
+        return None
+    pos: list[str] = []
+    limit = 3 if cmd == "ask" else 5
+    max_chars = ASK_MAX_CHARS if cmd == "ask" else 0
+    as_json = False
+    inc_over = False
+    alts: list[str] = []
+    q_opt = ""
+    j = 0
+    while j < len(rest):
+        tok = rest[j]
+        if tok == "--json" and cmd != "expand":
+            as_json = True
+            j += 1
+        elif tok == "--include-overturned" and cmd in ("search", "for-file"):
+            inc_over = True
+            j += 1
+        elif tok == "--limit" and cmd != "expand" and j + 1 < len(rest):
+            try:
+                limit = int(rest[j + 1])
+            except ValueError:
+                return None
+            j += 2
+        elif tok == "--max-chars" and cmd in ("ask", "expand") and j + 1 < len(rest):
+            try:
+                max_chars = int(rest[j + 1])
+            except ValueError:
+                return None
+            j += 2
+        elif tok == "--alt" and cmd == "ask" and j + 1 < len(rest):
+            alts.append(rest[j + 1])
+            j += 2
+        elif tok == "--query" and cmd == "expand" and j + 1 < len(rest):
+            q_opt = rest[j + 1]
+            j += 2
+        elif tok.startswith("-"):
+            return None
+        else:
+            pos.append(tok)
+            j += 1
+    if len(pos) != 1:
+        return None
+    if cmd in ("ask", "search"):
+        return _FastArgs(root=root_arg, cmd=cmd, query=pos[0], limit=limit, max_chars=max_chars,
+                         json=as_json, alt=alts, include_overturned=inc_over)
+    if cmd == "for-file":
+        return _FastArgs(root=root_arg, cmd=cmd, path=pos[0], limit=limit, json=as_json,
+                         include_overturned=inc_over)
+    return _FastArgs(root=root_arg, cmd=cmd, id=pos[0], query=q_opt, max_chars=max_chars)
+
+
 def main() -> None:
-    parser = argparse.ArgumentParser(description=f"Motor de memoria certeza {MOTOR_VERSION}")
+    fast = _fast_parse_cli(sys.argv[1:])
+    if fast is not None:
+        _fijar_raiz_worker(find_project_root(fast.root) if fast.root else None)
+        if fast.cmd == "_semantic-worker":
+            if fast.stop:
+                stopped = _stop_semantic_worker()
+                print("Worker semantico detenido." if stopped else "No habia worker semantico activo.")
+            else:
+                _run_semantic_worker(idle_s=fast.idle)
+            return
+        root = find_project_root(fast.root)
+        if fast.cmd == "session-start":
+            try:
+                _cmd_hook(root, fast.cmd)
+            except Exception as exc:
+                print(f"AVISO MEMORIA: el hook {fast.cmd} fallo ({type(exc).__name__}: {exc}).")
+            sys.exit(0)
+        try:
+            handled = False
+            if fast.cmd in ("ask", "search", "expand") and capa_config(root):
+                fn = {"ask": _capa_manejar_ask, "search": _capa_manejar_search, "expand": _capa_manejar_expand}[fast.cmd]
+                handled = bool(fn(root, fast))
+            if not handled:
+                _dispatch(root, fast)
+        except (DecisionError, CodificacionError, FileNotFoundError, PermissionError, TimeoutError) as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            sys.exit(2)
+        return
+    import argparse
+
+    kw_ap = {"color": False} if sys.version_info >= (3, 14) else {}
+    parser = argparse.ArgumentParser(description=f"Motor de memoria certeza {MOTOR_VERSION}", **kw_ap)
     parser.add_argument("--root", type=Path, default=None)
     sub = parser.add_subparsers(dest="cmd", required=True)
     p_idx = sub.add_parser("index")
@@ -9550,3 +12481,69 @@ def _dispatch(root: Path, args) -> None:
 
 if __name__ == "__main__":
     main()
+'''
+_MEM_SHA = "5b86f80fb09bdfcc"
+
+
+def _mem_bc_cargar(src, sha, ruta_archivo):
+    import marshal
+    import os
+    import sys
+
+    tag = getattr(sys.implementation, "cache_tag", None) or f"py{sys.version_info[0]}{sys.version_info[1]}"
+    hdr = f"CMBC1:{tag}:{sha}:\n".encode("ascii")
+    cache_dir = None
+    cache_path = None
+    if ruta_archivo and ruta_archivo != "<string>":
+        base = os.path.dirname(os.path.abspath(ruta_archivo))
+        cand = os.path.join(base, "__pycache__")
+        seguro = True
+        if os.name != "nt":
+            try:
+                st = os.stat(cand if os.path.isdir(cand) else base)
+                seguro = (st.st_uid == os.getuid()) and ((st.st_mode & 0o002) == 0)
+            except OSError:
+                seguro = False
+        if seguro:
+            cache_dir = cand
+            cache_path = os.path.join(cand, f"_mem_bc_{sha}_{tag}.pyc")
+            try:
+                with open(cache_path, "rb") as fh:
+                    raw = fh.read()
+                if raw.startswith(hdr):
+                    return marshal.loads(raw[len(hdr):])
+            except Exception:
+                pass
+    co = compile(src, ruta_archivo or "<mem>", "exec")
+    if cache_dir and cache_path:
+        tmp = os.path.join(cache_dir, f"._mem_bc_{sha}_{os.getpid()}.tmp")
+        try:
+            os.makedirs(cache_dir, exist_ok=True)
+            with open(tmp, "wb") as fh:
+                fh.write(hdr)
+                fh.write(marshal.dumps(co))
+            os.replace(tmp, cache_path)
+            # Limpia caches de versiones previas del motor en el mismo __pycache__.
+            pref = "_mem_bc_"
+            suf = f"_{tag}.pyc"
+            keep = os.path.basename(cache_path)
+            try:
+                for nm in os.listdir(cache_dir):
+                    if nm.startswith(pref) and nm.endswith(suf) and nm != keep:
+                        try:
+                            os.unlink(os.path.join(cache_dir, nm))
+                        except OSError:
+                            pass
+            except OSError:
+                pass
+        except Exception:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+    return co
+
+
+_mem_co = _mem_bc_cargar(_MEM_SRC, _MEM_SHA, globals().get("__file__", ""))
+del _MEM_SRC, _MEM_SHA, _mem_bc_cargar
+exec(_mem_co, globals())

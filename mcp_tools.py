@@ -51,17 +51,22 @@ HERRAMIENTAS = {
                        ["titulo", "decision", "motivo", "clave"]), _ESCRITURA),
     "ask_todos": ("Busca en los proyectos autorizados.", _schema({"q": _s(500), "limit": _i(1, 5)}, ["q"]), _LECTURA),
     "pulso": ("Resume el estado de los proyectos autorizados.", _schema({"limit": _i(1, 8)}, []), _LECTURA),
+    "buscar_skill": ("Busca skills especializadas en el catálogo bajo demanda por tarea o concepto.",
+                     _schema({"q": _s(500), "limit": _i(1, 10)}, ["q"]), _LECTURA),
 }
 
 
-def nombres_activos(escritura: bool, federada: bool) -> list[str]:
+def nombres_activos(escritura: bool, federada: bool, skills: bool = False) -> list[str]:
     return [n for n in HERRAMIENTAS
-            if n in ("ask", "expand") or (n == "decide" and escritura) or (n in ("ask_todos", "pulso") and federada)]
+            if n in ("ask", "expand")
+            or (n == "decide" and escritura)
+            or (n in ("ask_todos", "pulso") and federada)
+            or (n == "buscar_skill" and skills)]
 
 
-def catalogo(escritura: bool, federada: bool, anotaciones: bool = True) -> list[dict]:
+def catalogo(escritura: bool, federada: bool, anotaciones: bool = True, skills: bool = False) -> list[dict]:
     out = []
-    for nombre in nombres_activos(escritura, federada):
+    for nombre in nombres_activos(escritura, federada, skills=skills):
         desc, schema, ann = HERRAMIENTAS[nombre]
         tool = {"name": nombre, "description": desc, "inputSchema": schema}
         if anotaciones:
@@ -361,6 +366,8 @@ class Ejecutor:
                 texto = self.ask_todos(args, inicio + plazo)
             elif nombre == "pulso":
                 texto = self.pulso(args)
+            elif nombre == "buscar_skill":
+                texto = self.buscar_skill(args)
             else:
                 return texto_error("INTERNAL"), True
         except self.ws.Denegado as exc:
@@ -577,6 +584,12 @@ class Ejecutor:
             lineas.append(linea if not self.motor.secret_lines(linea) else f"{alias}: retenido (posible clave)")
         lineas += [f"{alias}: inaccesible" for alias in self.invalidas]
         return "\n".join(lineas) or "Sin proyectos autorizados."
+
+    def buscar_skill(self, args: dict) -> str:
+        import skills_catalogo as sc
+
+        res = sc.buscar_skills(args["q"], limit=int(args.get("limit") or 5))
+        return sc.formatear_busqueda(res)
 
     def _avisar_ttl(self) -> None:
         """Si --idle-models pidio un TTL y el trabajador ya estaba vivo con otro, se informa sin reiniciarlo."""

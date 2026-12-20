@@ -7,5 +7,6 @@ Fuente: `plantilla/reglas-globales.md` del repositorio certeza (`~/certeza` o `$
 - **Vista global (Meta-Harness):** Para saber qué pasa en todos los proyectos del usuario o cruzar datos entre ellos, usa la skill `metaharness`:
   - `python ~/certeza/certeza.py pulso` (resumen compacto < 4 KB de todos los proyectos).
   - `python ~/certeza/certeza.py ask-todos "<tema>"` (búsqueda en paralelo en todos los proyectos).
+- **Skills bajo demanda (Certeza):** Solo `memoria` va cargada por defecto; el resto de skills especializadas (seguridad, UI/accesibilidad, testing, backend, Obsidian, automejora, investigación, etc.) viven en `~/.agents/skills-catalogo`. Antes de iniciar una tarea especializada, busca con `python ~/certeza/certeza.py skills buscar "<qué vas a hacer>"` y lee el `SKILL.md` que devuelva (o `certeza.py skills leer <nombre>`).
 - **Regla anti-CENTRAL:** Puedes leer todos los proyectos para informar o cruzar datos, pero **nunca** edites archivos, hagas push ni envíes mensajes a agentes de otro proyecto sin autorización explícita del usuario.
 - **Límites de seguridad:** Nunca borres datos importantes, toques producción, publiques nada, hagas compras/envíos ni compartas secretos sin confirmación explícita.

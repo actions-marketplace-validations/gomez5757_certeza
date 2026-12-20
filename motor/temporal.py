@@ -15,13 +15,13 @@ Prefijo reservado: todo nombre de nivel superior de este modulo empieza por `tem
 entre modulos. Los subcomandos y opciones nuevos se registran en _EXTENSIONES_CLI y los avisos de arranque
 en _AL_ARRANCAR (motor/_cabecera.py), sin tocar motor/cli.py.
 """
-TEMPORAL_FECHA_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
-TEMPORAL_COMMIT_RE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+TEMPORAL_FECHA_RE = _lre(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+TEMPORAL_COMMIT_RE = _lre(r"[0-9a-f]{40}|[0-9a-f]{64}")
 TEMPORAL_TEXTO = frozenset({".md", ".txt", ".csv", ".tsv"})
 TEMPORAL_MAX_BYTES = 5 * 1024 * 1024
 TEMPORAL_CANDIDATOS = 5
 TEMPORAL_GIT_PLAZO = 5
-TEMPORAL_CORTES_RE = re.compile(r"\s*(?:\[…\]|…|\.\.\.)\s*")
+TEMPORAL_CORTES_RE = _lre(r"\s*(?:\[…\]|…|\.\.\.)\s*")
 TEMPORAL_SIN_VERSION = {
     "sin_git": "el proyecto no tiene historial de Git",
     "sin_historial": "Git no guarda ninguna versión de esa fecha o anterior",
@@ -118,6 +118,8 @@ def _temporal_git(root: Path, *args: str) -> bytes | None:
         return None
     cmd = [git, "--literal-pathspecs", "-c", "log.showSignature=false", "-c", "core.quotepath=off",
            "-C", str(root), *args]
+    import subprocess
+
     try:
         r = subprocess.run(cmd, capture_output=True, stdin=subprocess.DEVNULL, timeout=TEMPORAL_GIT_PLAZO,
                            env=dict(os.environ, GIT_TERMINAL_PROMPT="0", GIT_OPTIONAL_LOCKS="0"))
@@ -268,6 +270,8 @@ def temporal_ask(root: Path, query: str, a_fecha: str, limit: int = 3, max_chars
 
 
 def _temporal_tipo_fecha(valor: str) -> str:
+    import argparse
+
     try:
         return temporal_validar_fecha(valor)
     except ValueError as exc:

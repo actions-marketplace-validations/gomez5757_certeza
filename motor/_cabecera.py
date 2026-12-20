@@ -16,31 +16,94 @@ Piezas:
 """
 from __future__ import annotations
 
-import argparse
 import collections
-import copy
-import csv
-import hashlib
-import io
 import json
 import math
 import os
 import re
-import secrets
 import sqlite3
-import subprocess
 import sys
-import tempfile
-import threading
 import time
-import unicodedata
-import urllib.parse
 from pathlib import Path, PurePosixPath
+
+_LAZY_STDLIB = frozenset({
+    "argparse", "copy", "csv", "hashlib", "io", "secrets", "subprocess", "tempfile", "threading", "unicodedata",
+    "urllib",
+})
+
+
+def __getattr__(name: str):
+    if name in _LAZY_STDLIB:
+        mod = __import__(name)
+        globals()[name] = mod
+        return mod
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+class _LRE:
+    """Regex compilada bajo demanda: evita compilar decenas de patrones no usados al importar."""
+    __slots__ = ("_pat", "_flags", "_rx")
+
+    def __init__(self, pattern: str, flags: int = 0):
+        self._pat = pattern
+        self._flags = flags
+        self._rx = None
+
+    def _get(self):
+        rx = self._rx
+        if rx is None:
+            rx = re.compile(self._pat, self._flags)
+            self._rx = rx
+        return rx
+
+    def search(self, *a, **k):
+        return self._get().search(*a, **k)
+
+    def match(self, *a, **k):
+        return self._get().match(*a, **k)
+
+    def fullmatch(self, *a, **k):
+        return self._get().fullmatch(*a, **k)
+
+    def findall(self, *a, **k):
+        return self._get().findall(*a, **k)
+
+    def finditer(self, *a, **k):
+        return self._get().finditer(*a, **k)
+
+    def sub(self, *a, **k):
+        return self._get().sub(*a, **k)
+
+    def subn(self, *a, **k):
+        return self._get().subn(*a, **k)
+
+    def split(self, *a, **k):
+        return self._get().split(*a, **k)
+
+    @property
+    def pattern(self) -> str:
+        return self._pat
+
+    @property
+    def flags(self) -> int:
+        return self._get().flags
+
+    @property
+    def groups(self) -> int:
+        return self._get().groups
+
+    @property
+    def groupindex(self):
+        return self._get().groupindex
+
+
+def _lre(pattern: str, flags: int = 0) -> _LRE:
+    return _LRE(pattern, flags)
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
-MOTOR_VERSION = "1.0.0"  # fuente unica: pyproject.toml (sincronizado por ensamblar_mem.py)
+MOTOR_VERSION = "1.1.0"  # fuente unica: pyproject.toml (sincronizado por ensamblar_mem.py)
 KB = 1024
 BOOT_TARGET_KB = 12
 LIMITES = {
@@ -100,12 +163,23 @@ ZONA_GRIS_AVISO = "[ZONA GRIS — verifica si alguno responde exactamente; si no
 GRIS_ENTIDAD = True
 # Pares del reranker en paralelo: sesion de 1 hilo y hasta onnx_hilos() pares a la vez (mismas notas que en serie).
 RERANK_PARALELO = True
+# Textos del embedder en paralelo: sesion de 1 hilo + pool LPT en lotes (0.0 diff exacto y concurrencia real).
+EMBED_PARALELO = True
 # Ola 3 y Ola 4 (docs/ola3-4-optimizador.md): cada pieza tras su interruptor. Las que no pasaron la ablacion
 # (0 aciertos perdidos y 0 erroneas nuevas en dev, retirada, estres y calibracion) quedan en False.
 UNIDAD_ON = True  # 2: "cuantos/cuantas <nombre>" exige un numero junto a ese nombre o su unidad
+UNIDAD_V2_ON = True  # Ola 5: excluye unidades de tiempo (conversiones) y compara idioma del pasaje, no del corpus
 PERSONA_ON = True  # 2: "quien/who" exige un nombre propio que no este en la consulta, o una organizacion o cargo
+PERSONA_V2_ON = True  # Ola 5: "que <empresa/constructora/firma/proveedor...>" tambien pide nombre propio u org
 IMPORTE_V2_ON = True  # 2: "cuanto" o "que/cual es" + sueldo, salario, cuota u honorarios piden un importe
+IMPORTE_V3_ON = True  # Ola 5: verbos de coste/pago en pasado ("cuanto se pago/costo/encarecio") piden importe
 PREMISA_V2_ON = True  # 3: premisa antes que tipo; "sin" no niega; "se retira" y "aplazado" desmienten
+PREMISA_V3_ON = True  # Ola 5: "no tiene"/"prohibido" desmienten; pregunta con premisa negativa refutada por afirmacion
+CONSENSO_PARAFRASIS_ON = True  # Ola 5: consenso bi-encoder + cross-encoder en parafrasis/bilingue sin solape lexico
+DEC_PORQUE_ON = True  # Ola 5: en preguntas causales ("por que") incluye la linea "Por que:" de la decision
+DEC_SIN_SUSTITUIDO_ON = True  # Ola 5: omite clausula "Sustituye a la decision anterior: ..." salvo pregunta historica
+IDENT_ESPACIO_ON = True  # Ola 5: codigos alfanumericos con espacios y minusculas ("exp 1062", "albu 551028 3")
+PERIODO_TARIFA_ON = True  # Ola 5: exige coherencia de periodo en tarifas ("al ano" vs "al mes") y proximo vs ultimo
 FUENTE_ON = True  # 4: "segun X" ordena primero la fuente X entre los aceptados
 VIGENTE_CADUCA_ON = True  # 5: estado con nota >= medio delante de una nota caducada que encabeza
 FIRME_DOBLE_ON = True  # 6: FIRME solo con nota alta, o atajo + tipo + nota >= medio
@@ -127,6 +201,12 @@ HERMANAS_EVIDENCIA_ON = False  # 13: descartada: 0 aciertos y -1 en retirada
 RERANK_DOS_TANDAS_ON = False  # 15: descartada: mismas respuestas y -2 % de mediana, dentro del ruido
 RERANK_TANDA1 = 6
 RERANK_PARADA_MARGEN = 1.0
+RERANK_MAX_LEN = 160  # truncado del cross-encoder (128 perdio techo y aciertos en dev/dev2)
+RERANK_PODA_ON = True  # poda en 2 fases con anclas de cola (conserva mediana y salta cola cuando ya decide)
+RERANK_PODA_TOP = 4  # candidatos prioritarios puntuados en fase 1 (+ 2 anclas de cola = 6 pares max en fase 1)
+RERANK_SALTO_ON = True  # salto seguro del cross-encoder cuando lexico valido + denso alto/separado ya deciden
+SEM_VEC_Q8_ON = True  # almacena vectores en int8 simetrico + escala float32 (774 B vs 1.536 B f16, retrocompatible)
+ID_ESTRICTO_POOL_ON = True  # acota el pool del reranker a candidatos con el codigo estricto cuando hay >= 3 secciones
 RERANK_SIN_DESC_ON = False  # 16: descartada: -5 aciertos en dev y -2 en benchmark
 ORT_MEMORIA_ON = False  # 17: descartada: RAM igual (-1 MB) y +15 % de mediana
 CONVERSACION_CONTEXTO_ON = False  # 18: descartada: -13 aciertos en dev+dev2 y LoCoMo turno@1 41 -> 31 %
@@ -155,7 +235,7 @@ _WIN_RESERVED = frozenset({
 })
 OVERTURNED_STATUSES = frozenset({"overturned", "superseded", "anulada", "superada"})
 
-SECRETOS = re.compile(
+SECRETOS = _lre(
     r"((?<![A-Za-z0-9_-])sk-(?:ant-)?[A-Za-z0-9_-]{20,}|\bghp_[A-Za-z0-9]{30,}|\bgithub_pat_[A-Za-z0-9_]{30,}"
     r"|\bAKIA[0-9A-Z]{16}\b|\bxox[bp]-[A-Za-z0-9-]{20,}|\bAIza[0-9A-Za-z_-]{35}|-----BEGIN [A-Z ]*PRIVATE KEY"
     r"|\bBearer\s+[A-Za-z0-9._~+/-]{24,}|\bsk_live_[A-Za-z0-9]{16,}|\bglpat-[A-Za-z0-9_-]{20,}"
@@ -163,23 +243,23 @@ SECRETOS = re.compile(
 )
 # Credencial etiquetada, tambien como campo JSON entrecomillado ("api_key": "...") y con prefijo de variable de
 # entorno (OPENAI_API_KEY=, DB_PASSWORD=): basta con que no la preceda una letra; `\b` no veia tras "_".
-ASIGNACION = re.compile(
+ASIGNACION = _lre(
     r"(?i)(?<![A-Za-z])(password|passwd|contrase(?:ña|na)|api[_ -]?key|access[_ -]?key|client[_ -]?secret|private[_ -]?key"
     r"|auth[_ -]?token|secret|token)['\"]?\s*[:=]\s*['\"]?([^\s'\"`,;)]{12,})"
 )
-TIEMPO_RELATIVO = re.compile(
+TIEMPO_RELATIVO = _lre(
     r"(?i)\b(hoy|anteayer|ayer|pasado mañana|mañana|esta semana|este mes|ahora mismo|today|yesterday|tomorrow)\b"
 )
 # Usos que no caducan: "la fecha de hoy", "a día de hoy", y "mañana" como parte del día
 # ("cada mañana", "por la mañana", "la mañana siguiente", "turno de mañana", "mañana/tarde").
 # "Esta mañana" sí es relativa. Tampoco cuenta si lleva la fecha al lado ("mañana (2026-12-09)")
 # o si va dentro de una cita entre comillas latinas («Gestionamos para mañana»).
-_REL_NOMINAL_ANTES = re.compile(r"(?i)\b(?:fecha|d[ií]a|jornada)\s+de\s+$")
-_MANANA_NOMBRE_ANTES = re.compile(
+_REL_NOMINAL_ANTES = _lre(r"(?i)\b(?:fecha|d[ií]a|jornada)\s+de\s+$")
+_MANANA_NOMBRE_ANTES = _lre(
     r"(?i)(?:\b(?:el|la|una|cada|toda|media|buena|otra|esa|aquella|misma|primera|cualquier)\s+"
     r"|\b(?:horario|turno)\s+de\s+|\btarde\s*(?:/|\b[yo]\b)\s*)$")
-_MANANA_NOMBRE_DESPUES = re.compile(r"(?i)\s+(?:siguiente|anterior)\b|\s*(?:/|\b[yo]\b)\s*(?:de\s+)?tarde\b")
-_FECHA_AL_LADO = re.compile(r"\W{0,3}(?:\d{4}-\d{2}-\d{2}|\d{1,2}/\d{1,2}\b)")
+_MANANA_NOMBRE_DESPUES = _lre(r"(?i)\s+(?:siguiente|anterior)\b|\s*(?:/|\b[yo]\b)\s*(?:de\s+)?tarde\b")
+_FECHA_AL_LADO = _lre(r"\W{0,3}(?:\d{4}-\d{2}-\d{2}|\d{1,2}/\d{1,2}\b)")
 
 
 def relative_time_hits(text: str) -> list[str]:
@@ -198,9 +278,9 @@ def relative_time_hits(text: str) -> list[str]:
             continue
         hits.append(m.group(0))
     return hits
-DEC_REF_RE = re.compile(r"\bdec-[0-9a-f]{6,16}\b")
-QUERY_TOKEN_RE = re.compile(r"\w{2,}|\b\d\b")
-WORD_RE = re.compile(r"\w+")
+DEC_REF_RE = _lre(r"\bdec-[0-9a-f]{6,16}\b")
+QUERY_TOKEN_RE = _lre(r"\w{2,}|\b\d\b")
+WORD_RE = _lre(r"\w+")
 
 # Pesos BM25 en el orden de columnas de docs_fts: id (UNINDEXED), title, description, section, body.
 BM25_WEIGHTS = (0.0, 10.0, 5.0, 2.5, 1.0)
@@ -253,8 +333,8 @@ ORDINALES = {"primero": 1, "primera": 1, "primer": 1, "segundo": 2, "segunda": 2
              "tercer": 3, "cuarto": 4, "cuarta": 4, "quinto": 5, "quinta": 5, "sexto": 6, "sexta": 6,
              "septimo": 7, "septima": 7, "octavo": 8, "octava": 8, "noveno": 9, "novena": 9, "decimo": 10,
              "decima": 10}
-_ORDINAL_CIFRA_RE = re.compile(r"(\d{1,2})[ºª]")
-_MILES_RE = re.compile(r"\d{1,3}(?:\.\d{3})+")
+_ORDINAL_CIFRA_RE = _lre(r"(\d{1,2})[ºª]")
+_MILES_RE = _lre(r"\d{1,3}(?:\.\d{3})+")
 # Meses (espanol e ingles) con sus abreviaturas. Fuera quedan las ambiguas: "mar" y "set" son palabras
 # corrientes, "may" y "march" tambien en ingles, y "dec" es el prefijo de los ids de decision.
 MESES = (("enero", "ene", "january", "jan"), ("febrero", "feb", "february"), ("marzo",), ("abril", "abr", "april", "apr"),
@@ -265,7 +345,7 @@ MES_NUM = {forma: i for i, grupo in enumerate(MESES, 1) for forma in grupo}
 DIAS_SEMANA = (("lunes", "monday"), ("martes", "tuesday"), ("miercoles", "wednesday"), ("jueves", "thursday"),
                ("viernes", "friday"), ("sabado", "saturday"), ("domingo", "sunday"))
 DIA_NUM = {forma: i for i, grupo in enumerate(DIAS_SEMANA) for forma in grupo}
-_VERSION_TOK_RE = re.compile(r"v?\d{1,3}(?:\.\d{1,3})+")
+_VERSION_TOK_RE = _lre(r"v?\d{1,3}(?:\.\d{1,3})+")
 
 
 def word_variants(tok: str) -> list[str]:
@@ -289,16 +369,16 @@ def word_variants(tok: str) -> list[str]:
     elif f in ORDINALES:
         n = ORDINALES[f]
         out += [f"{n}º", f"{n}ª"]
-    elif _ORDINAL_CIFRA_RE.fullmatch(f):
+    elif ("º" in f or "ª" in f) and _ORDINAL_CIFRA_RE.fullmatch(f):
         n = int(_ORDINAL_CIFRA_RE.fullmatch(f).group(1))
         out += sorted({w for w, k in ORDINALES.items() if k == n})
     elif f in MES_NUM:
         out += [m for m in MESES[MES_NUM[f] - 1] if m != f]
     elif f in DIA_NUM:
         out += [d for d in DIAS_SEMANA[DIA_NUM[f]] if d != f]
-    elif _MILES_RE.fullmatch(f) and not f.startswith("0"):
+    elif "." in f and _MILES_RE.fullmatch(f) and not f.startswith("0"):
         out.append(f.replace(".", ""))  # 1.500 -> 1500
-    elif _VERSION_TOK_RE.fullmatch(f):
+    elif "." in f and _VERSION_TOK_RE.fullmatch(f):
         v = f.lstrip("v")
         out.append(v if f.startswith("v") else "v" + v)
         if v.endswith(".0") and v.count(".") >= 2:

@@ -34,7 +34,7 @@ CAPA_TIMEOUT = 3.0
 CAPA_TIMEOUT_MAX = 10.0
 CAPA_RESPUESTA_MAX = 256 * 1024
 CAPA_TEXTO_MAX = 8 * 1024
-_CAPA_CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+_CAPA_CONTROL_RE = _lre(r"[\x00-\x08\x0b-\x1f\x7f]")
 
 
 def capa_config(root, cfg: dict | None = None) -> dict:
@@ -96,6 +96,8 @@ def _capa_clave_no_permitida(ruta: Path) -> str:
 
 
 def _capa_validar_equipo(root: Path, eq: dict) -> dict:
+    import urllib.parse
+
     url = str(eq.get("url") or "").strip().rstrip("/")
     parte = urllib.parse.urlsplit(url)
     error = ""
@@ -228,6 +230,8 @@ def capa_equipo_expand(root, eq: dict, ident: str, query: str = "") -> str:
 
 def capa_en_hilo(fn, timeout: float):
     """Lanza fn() en un hilo y devuelve esperar() -> resultado o None si no acabo a tiempo (nunca bloquea mas)."""
+    import threading
+
     caja: dict = {}
     hilo = threading.Thread(target=lambda: caja.update(r=fn()), daemon=True)
     hilo.start()
@@ -363,6 +367,8 @@ def _capa_git_no_ignora(root: Path, carpeta: Path) -> bool:
     git = exe_sin_cwd("git")  # motor/util.py: en Windows, nunca un git.exe de la carpeta actual
     if git is None:
         return False
+    import subprocess
+
     try:
         r = subprocess.run([git, "-C", str(root), "check-ignore", "-q", str(carpeta)], capture_output=True,
                            timeout=5)

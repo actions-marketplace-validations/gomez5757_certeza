@@ -8,6 +8,7 @@
 - Boot summary: `python3 memoria/mem.py arranque`
 - Log a decision: `python3 memoria/mem.py decide --title "Database" --decision "Use SQLite" --why "No server"`
 - Ask with abstention: `python3 memoria/mem.py ask "which database do we use?"`
+- Search on-demand skills catalog: `python3 ~/certeza/certeza.py skills buscar "<task>"`
 - MCP config snippet: `python3 ~/certeza/certeza.py mcp-config --client cursor --carpeta /path/to/project`
 - MCP via uvx (once published to PyPI): `uvx --from certeza certeza-mcp`
 

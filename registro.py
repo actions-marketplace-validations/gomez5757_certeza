@@ -7,14 +7,10 @@
 """
 from __future__ import annotations
 
-import importlib.util
 import json
 import os
 import re
-import secrets
 import sys
-import unicodedata
-from datetime import date
 from pathlib import Path
 
 RAIZ = Path(__file__).resolve().parent
@@ -43,6 +39,8 @@ def cargar_motor():
     """Importa el motor maestro (nunca el mem.py descargado de un proyecto)."""
     global _MOTOR
     if _MOTOR is None:
+        import importlib.util
+
         spec = importlib.util.spec_from_file_location("certeza_motor", PLANTILLA_MEM)
         mod = importlib.util.module_from_spec(spec)
         assert spec and spec.loader
@@ -60,6 +58,8 @@ def ruta_registro() -> Path:
     nueva = Path.home() / ".certeza" / "proyectos.json"
     vieja = RAIZ / "proyectos.json"
     if not nueva.exists() and vieja.is_file():
+        import secrets
+
         nueva.parent.mkdir(parents=True, exist_ok=True)
         tmp = nueva.with_name(f".proyectos.{secrets.token_hex(4)}.tmp")
         tmp.write_bytes(vieja.read_bytes())
@@ -75,13 +75,26 @@ def ruta_registro() -> Path:
     return nueva
 
 
+def _leer_texto_registro(path: Path) -> str:
+    """Lee UTF-8/UTF-16 de proyectos.json sin importar el motor completo de 545 KB."""
+    raw = path.read_bytes()
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return raw.decode("utf-16")
+    for enc in ("utf-8-sig", "utf-8"):
+        try:
+            return raw.decode(enc)
+        except UnicodeDecodeError:
+            pass
+    raise ValueError(f"{path} no esta en UTF-8 valido")
+
+
 def cargar_proyectos() -> list[dict]:
     path = ruta_registro()
     if not path.exists():
         return []
     try:
-        data = json.loads(cargar_motor().read_text(path))
-    except ValueError as exc:  # JSON roto o bytes que no son texto
+        data = json.loads(_leer_texto_registro(path))
+    except (OSError, ValueError) as exc:  # JSON roto o bytes que no son texto
         raise RegistroError(f"{path} no es JSON valido: {exc}") from exc
     if not isinstance(data, list):
         raise RegistroError(f"{path} debe ser una lista de proyectos")
@@ -128,6 +141,8 @@ def registrar(carpeta: Path, tipo: str = "auto") -> dict:
     resultado: dict = {}
 
     def fn(lista):
+        from datetime import date
+
         for item in lista:
             if _misma_ruta(item["ruta"], carpeta):
                 if tipo != "auto":
@@ -151,12 +166,16 @@ def registrar(carpeta: Path, tipo: str = "auto") -> dict:
 # Id remoto
 # ---------------------------------------------------------------------
 def slug(nombre: str) -> str:
+    import unicodedata
+
     base = unicodedata.normalize("NFKD", nombre).encode("ascii", "ignore").decode("ascii").lower()
     base = re.sub(r"[^a-z0-9]+", "-", base).strip("-")
     return base[:40].strip("-") or "proyecto"
 
 
 def nuevo_remote_id(nombre: str) -> str:
+    import secrets
+
     return f"{slug(nombre)}-{secrets.token_hex(3)}"
 
 
@@ -243,6 +262,8 @@ def asignar_remote_id(carpeta: Path, preferido: str = "", nuevo: bool = False, l
                 item["remote_id"] = rid
                 encontrado = True
         if not encontrado:
+            from datetime import date
+
             lista.append({"nombre": carpeta.name, "ruta": str(carpeta), "tipo": detectar_tipo(carpeta),
                           "anadido": date.today().isoformat(), "remote_id": rid})
         return lista

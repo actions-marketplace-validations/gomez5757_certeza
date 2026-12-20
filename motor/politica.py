@@ -102,6 +102,7 @@ def politica_activar(*roots) -> str:
 def politica_desactivar() -> None:
     """Quita la guarda y deja el proceso como estaba (para pruebas y para quien incrusta el motor)."""
     import socket
+    import subprocess
 
     orig = _POLITICA_ESTADO["originales"]
     if orig is not None:
@@ -121,6 +122,7 @@ def politica_desactivar() -> None:
 
 def politica_guarda_activa() -> bool:
     import socket
+    import subprocess
 
     orig = _POLITICA_ESTADO["originales"]
     return bool(orig) and getattr(socket.socket.connect, "_politica", False) \
@@ -238,6 +240,7 @@ def politica_comprobar_subproceso(args, executable=None) -> None:
 
 def _politica_instalar_guarda() -> None:
     import socket
+    import subprocess
 
     if _POLITICA_ESTADO["originales"] is not None:
         return

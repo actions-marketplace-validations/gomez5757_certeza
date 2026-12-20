@@ -5,12 +5,15 @@ class Ctx:
     """Contexto de una consulta: configuracion, sinonimos y conexion se cargan una vez."""
 
     def __init__(self, root: Path, index: bool = True, conn: sqlite3.Connection | None = None,
-                 cfg: dict | None = None, db_key: str = "", indexar_vectores: bool = True):
+                 cfg: dict | None = None, db_key: str = "", indexar_vectores: bool = True,
+                 solo_lectura: bool = False, sin_semantico: bool = False):
         """Con `conn` (perfil MCP) no lee config ni indexa ni llama a Git: usa la conexion y la config dadas,
         y `db_key` distingue su cache de vectores de la de otros proyectos. Con `indexar_vectores=False` (servidor)
-        la consulta no calcula vectores pendientes: los calcula el paso de escritura."""
+        la consulta no calcula vectores pendientes: los calcula el paso de escritura. Con `solo_lectura=True`
+        abre index.sqlite en modo ro sin WAL ni escritura (thread-safe para ask-todos en proceso)."""
         self.root = root.resolve()
         self.indexar_vectores = indexar_vectores
+        self.sin_semantico = sin_semantico
         self.git_cache: dict = {}
         self._own_conn = conn is None
         if conn is not None:
@@ -20,15 +23,38 @@ class Ctx:
             self.index_info = {}
             self.conn = conn
             ensure_schema(self.conn)
+        elif solo_lectura:
+            self.cfg = load_config(self.root)
+            if sin_semantico:
+                self.cfg = dict(self.cfg, _sin_semantico=True)
+            self.code_repo = get_code_repo(self.root, self.cfg)
+            self.db_path = index_path(self.root)
+            self.index_info = {}
+            self.conn = connect_ro(self.db_path)
         else:
             self.cfg = load_config(self.root)
             self.code_repo = get_code_repo(self.root, self.cfg)
             self.db_path = index_path(self.root)
-            self.index_info = build_index(self.root) if index else {}
+            self.index_info = {}
             self.conn = None
             try:
-                self.conn = connect(self.db_path)
-                ensure_schema(self.conn)
+                if index and self.db_path.is_file():
+                    # Camino rapido sin candado ni doble apertura SQLite cuando el indice ya esta al dia.
+                    conn_fast = connect(self.db_path)
+                    try:
+                        fast_info = _index_al_dia_en_conn(conn_fast, self.root, self.cfg)
+                    except sqlite3.DatabaseError:
+                        conn_fast.close()
+                        raise
+                    if fast_info is not None:
+                        self.index_info = fast_info
+                        self.conn = conn_fast
+                    else:
+                        conn_fast.close()
+                if self.conn is None:
+                    self.index_info = build_index(self.root) if index else {}
+                    self.conn = connect(self.db_path)
+                    ensure_schema(self.conn)
             except sqlite3.DatabaseError:
                 if self.conn is not None:
                     self.conn.close()
@@ -73,7 +99,7 @@ def get_synonym_map(cfg: dict) -> dict[str, set[str]]:
 
 _DECENAS = ("treinta", "cuarenta", "cincuenta", "sesenta", "setenta", "ochenta", "noventa")
 _UNIDADES_ES = ("uno", "una", "dos", "tres", "cuatro", "cinco", "seis", "siete", "ocho", "nueve")
-_COMPUESTO_RE = re.compile(rf"\b({'|'.join(_DECENAS)})\s+y\s+({'|'.join(_UNIDADES_ES)})\b")
+_COMPUESTO_RE = _lre(rf"\b({'|'.join(_DECENAS)})\s+y\s+({'|'.join(_UNIDADES_ES)})\b")
 
 
 def numeros_compuestos(texto_fold: str) -> str:
@@ -84,13 +110,18 @@ def numeros_compuestos(texto_fold: str) -> str:
 
 def tokenize_query(query: str) -> list[str]:
     q = (query or "")[:MAX_QUERY_CHARS].lower()
-    if _COMPUESTO_RE.search(fold(q)):
-        q = numeros_compuestos(fold(q))
+    if " y " in q:
+        qf = fold(q)
+        if _COMPUESTO_RE.search(qf):
+            q = numeros_compuestos(qf)
     seen: set[str] = set()
     raw = []
     # Versiones y numeros con puntos ("v2.6", "2.4.0", "1.200") son una sola pieza, sin la "v".
-    puntos = [m.group(0).lstrip("v") for m in re.finditer(r"(?<![\w.])v?\d{1,3}(?:\.\d{1,3})+(?![\w.]*\w)", q)]
-    q = re.sub(r"(?<![\w.])v?\d{1,3}(?:\.\d{1,3})+(?![\w.]*\w)", " ", q)
+    if "." in q and any(ch.isdigit() for ch in q):
+        puntos = [m.group(0).lstrip("v") for m in re.finditer(r"(?<![\w.])v?\d{1,3}(?:\.\d{1,3})+(?![\w.]*\w)", q)]
+        q = re.sub(r"(?<![\w.])v?\d{1,3}(?:\.\d{1,3})+(?![\w.]*\w)", " ", q)
+    else:
+        puntos = []
     for t in puntos + QUERY_TOKEN_RE.findall(q):
         if t not in seen:
             seen.add(t)
@@ -173,8 +204,8 @@ def _is_strong_code(tok: str) -> bool:
     return not (tok.isdigit() and 2020 <= int(tok) <= 2035)
 
 
-_ID_MEMORIA_RE = re.compile(r"\b(?:dec|not|lec|est|pen|doc|reg)-[0-9a-f]{6,16}\b", re.I)
-_VERSION_RE = re.compile(r"\bv\d+(?:\.\d+)+\b|\b\d+\.\d+\.\d+\b", re.I)
+_ID_MEMORIA_RE = _lre(r"\b(?:dec|not|lec|est|pen|doc|reg)-[0-9a-f]{6,16}\b", re.I)
+_VERSION_RE = _lre(r"\bv\d+(?:\.\d+)+\b|\b\d+\.\d+\.\d+\b", re.I)
 
 
 def _tiene_codigo(query: str, tokens: list[str]) -> bool:
@@ -187,8 +218,8 @@ def _tiene_codigo(query: str, tokens: list[str]) -> bool:
 _UNIDADES = frozenset({"km", "kg", "g", "gr", "mg", "t", "m", "cm", "mm", "m2", "m3", "l", "ml", "h", "min", "s", "ms",
                        "seg", "kb", "mb", "gb", "tb", "eur", "usd", "px", "pt", "x", "k", "hz", "mhz", "ghz", "w",
                        "kw", "kwh", "v", "mah", "fps", "dpi", "rpm", "kmh", "a", "am", "pm", "hrs"})
-_ID_TOKEN_RE = re.compile(r"[^\s,;:()\[\]{}¿?¡!\"'«»]+")
-_VERSION_CONTEXTO = re.compile(r"(?:\bversion|\brama|\brelease|\bv)\s*$")
+_ID_TOKEN_RE = _lre(r"[^\s,;:()\[\]{}¿?¡!\"'«»]+")
+_VERSION_CONTEXTO = _lre(r"(?:\bversion|\brama|\brelease|\bv)\s*$")
 
 
 def identificadores(query: str) -> list[dict]:
@@ -238,7 +269,46 @@ def identificadores(query: str) -> list[dict]:
             continue
         a, b = (num, fold(sig)) if m.group(1) else (fold(sig), num)
         anade(m.group(0), rf"(?<![^\W_]){a}[\W_]*{b}(?![^\W_])", [fts_phrase(f"{a} {b}"), fts_phrase(f"{a}{b}")], False)
+    if IDENT_ESPACIO_ON:
+        # Codigos alfanumericos con espacios y/o minusculas ("exp 1062", "albu 551028 3", "inc 26 006").
+        # Se comprueba contra el corpus en search_ctx si el prefijo actua como serie de codigo antes de exigir existencia.
+        for m in re.finditer(r"(?<![\w-])([A-Za-z]{2,5})\s+(\d{2,})(?:\s+(\d{1,4}))?(?![\w-])", q):
+            pref = fold(m.group(1))
+            n1, n2 = m.group(2), m.group(3)
+            if (pref in QUERY_STOPWORDS or pref in _UNIDADES or pref in MES_NUM or pref in DIA_NUM
+                    or pref in NUM_PALABRAS or pref in NUM_INGLES or pref in _FUNC_ES or pref in _FUNC_EN):
+                continue
+            if len(n1) == 4 and 1900 <= int(n1) <= 2099:
+                continue
+            if n2 is None and len(n1) < 4:
+                continue
+            if n2 is not None and len(n1) + len(n2) < 4:
+                continue
+            rx = (rf"(?<![^\W_]){re.escape(pref)}[\W_]*{re.escape(n1)}"
+                  + (rf"[\W_]*{re.escape(n2)}" if n2 else "") + r"(?![^\W_])")
+            frases = [fts_phrase(f"{pref} {n1} {n2}" if n2 else f"{pref} {n1}"),
+                      fts_phrase(f"{pref}{n1}{n2 or ''}")]
+            if rx not in vistos:
+                vistos.add(rx)
+                out.append({"texto": m.group(0), "rx": re.compile(rx), "fts": [f for f in frases if f],
+                            "estricto": False, "prefijo_espacio": pref})
     return out
+
+
+def _prefijo_es_codigo_corpus(ctx: "Ctx", pref: str, include_overturned: bool) -> bool:
+    """Comprueba si un prefijo corto aparece en el corpus seguido de guion/espacio y cifras (serie de codigos)."""
+    q = fts_phrase(pref)
+    if not q:
+        return False
+    rx = re.compile(rf"(?<![^\W_]){re.escape(pref)}(?:-|_|\s+)\d{{2,}}")
+    try:
+        cur = _fts_cursor(ctx, q, 25, include_overturned)
+        for r in map(_row_to_cand, cur.fetchall()):
+            if rx.search(fold(f"{r['title']} {r['description']} {r['section']} {r['body']}")):
+                return True
+    except sqlite3.OperationalError:
+        return False
+    return False
 
 
 def _docs_con_id(ctx: "Ctx", ident: dict, include_overturned: bool, n: int = 200) -> list[dict]:
@@ -516,7 +586,7 @@ def _dense_docs(cands: list[dict], sims) -> tuple[list[dict], dict[str, float], 
     return order, best_sim, best_ord
 
 
-_TABLA_SEP = re.compile(r"^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$")
+_TABLA_SEP = _lre(r"^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$")
 
 
 def _cabecera_tabla(lines: list[str], i: int) -> str:
@@ -654,7 +724,20 @@ def _destinos_enlazados(ctx: Ctx, pool: list[dict], query: str, include_overturn
     en_pool = {c["id"]: c for c in pool}
     vistos: set[str] = set()
     out: list[dict] = []
-    for puente in sorted(pool, key=lambda c: -c["score_sem"])[:SALTO_TOP]:
+    orden = sorted(pool, key=lambda c: -c["score_sem"])
+    if len(orden) >= 2 and orden[0]["score_sem"] >= -0.05 and orden[0]["score_sem"] - orden[1]["score_sem"] >= 0.45:
+        p0 = orden[0]
+        texto_0 = f"{p0['title']} {p0['description']} {p0['section']} {p0['body']}"
+        mayus_q = _mayusculas(query)
+        faltan_ent = [t for t in toks if t in mayus_q and not _unit_hits(texto_0, {t})]
+        tipo_q, sub_q, uni_q = tipo_pedido(query), subtipo_pedido(query), unidad_pedida(ctx, query)
+        t_clean = _IDLINK_RE.sub(" ", texto_0)
+        ok_dato = cumple_tipo(t_clean, tipo_q) and cumple_subtipo(t_clean, sub_q) and cumple_unidad(t_clean, uni_q, query)
+        es_puente_nota = (p0["kind"] != "decision"
+                          and bool(_IDLINK_RE.search(p0["body"] or "") or _WIKI_RE.search(p0["body"] or "")))
+        if not faltan_ent and ok_dato and not es_puente_nota:
+            return []
+    for puente in orden[:SALTO_TOP]:
         if ctx.conn.execute("SELECT 1 FROM doc_links WHERE src_id = ? LIMIT 1", (puente["id"],)).fetchone() is None:
             continue
         texto_p = f"{puente['title']} {puente['description']} {puente['section']} {puente['body']}"
@@ -678,16 +761,21 @@ def _destinos_enlazados(ctx: Ctx, pool: list[dict], query: str, include_overturn
     return out
 
 
+def _mediana(vals: list[float]) -> float:
+    s = sorted(vals)
+    m = len(s)
+    if not m:
+        return 0.0
+    mid = m // 2
+    return float(s[mid]) if m & 1 else 0.5 * (s[mid - 1] + s[mid])
+
+
 def semantic_stage(ctx: Ctx, query: str, lex: list[dict], limit: int, include_overturned: bool, meta: dict,
                    ids: list[dict] | None = None) -> list[dict]:
     """Capa 2: un solo pool hibrido (lexicos + densos por su mejor trozo) ordenado por el reranker."""
-    query = consulta_modelo(query)
-    # Cargar cada modelo cuesta 1-3 s; el reranker se carga en paralelo (la carga es codigo nativo).
-    import threading
-
-    rer_box: dict = {}
-    rer_thread = threading.Thread(target=lambda: rer_box.setdefault("ctx", get_reranker_ctx(ctx.cfg)), daemon=True)
-    rer_thread.start()
+    if getattr(ctx, "sin_semantico", False):
+        meta["semantica"] = "desactivada"
+        return lex
     sem = get_semantic_ctx(ctx.cfg)
     if sem is None:
         errs = dict(_LOAD_ERRORS)
@@ -697,36 +785,112 @@ def semantic_stage(ctx: Ctx, query: str, lex: list[dict], limit: int, include_ov
         else:
             meta["semantica"] = "no instalada"
         return lex
+    query = consulta_modelo(query)
+    rer_box: dict = {}
+    preload_rer: tuple[str, str] | None = None
+    if sem.get("remote"):
+        rer_fast = get_reranker_ctx(ctx.cfg)
+        rer_box["ctx"] = rer_fast
+        if rer_fast is not None:
+            preload_rer = (rer_fast["name"], rer_fast["rel"])
+        rer_thread = None
+    else:
+        import threading
+
+        rer_thread = threading.Thread(target=lambda: rer_box.setdefault("ctx", get_reranker_ctx(ctx.cfg)), daemon=True)
+        rer_thread.start()
+    lex_by_id = {c["id"]: c for c in lex}
+    lex_ids = set(lex_by_id)
+    usado_remoto_search = False
     try:
         t_vec = time.perf_counter()
-        cands, mat = _vector_matrix(ctx, sem, include_overturned)
-        if TRAZA:
-            _PERFIL["vec_ms"] = round((time.perf_counter() - t_vec) * 1000.0, 1)
-        if mat is None or not cands:
-            meta["semantica"] = "sin vectores"
-            return lex
-        qv = embed_texts(sem, [sem["q_prefix"] + query])[0]
-        sims = mat @ qv
+        if sem.get("remote") and isinstance(ctx.db_path, Path) and ctx.db_path.is_file():
+            key = _vec_key(sem)
+            dbid, gen = _db_ident(ctx.conn)
+            if getattr(ctx, "indexar_vectores", True):
+                meta_v = dict(ctx.conn.execute(
+                    "SELECT key, value FROM meta WHERE key IN ('vec_key', 'vec_gen', 'vec_fmt')"
+                ).fetchall())
+                al_dia_vec = (meta_v.get("vec_key") == key and meta_v.get("vec_gen") == str(gen)
+                              and (not SEM_VEC_Q8_ON or meta_v.get("vec_fmt") == "q8"))
+                if not al_dia_vec:
+                    _ensure_vectors(ctx.conn, sem)
+            req_es: dict = {
+                "op": "embed_search", "model": sem["name"], "rel": sem["rel"], "pooling": sem["pooling"],
+                "text": sem["q_prefix"] + query, "db_path": str(ctx.db_path), "db_id": dbid,
+                "gen": gen, "vec_key": key, "include_overturned": include_overturned,
+                "top_k": RERANK_BUDGET, "cand_sim": sem["cand_sim"], "lex_ids": list(lex_ids),
+            }
+            if preload_rer is not None:
+                req_es["preload"] = list(preload_rer)
+            st_w = sem.get("worker") or _ensure_worker()
+            resp_es = _worker_send(st_w, req_es) if st_w else None
+            if resp_es is None or (not resp_es.get("ok") and resp_es.get("error") == "shutdown"):
+                _worker_conn_close()
+                sem["worker"] = None
+                st_w = _ensure_worker()
+                if st_w:
+                    sem["worker"] = st_w
+                    resp_es = _worker_send(st_w, req_es)
+            if resp_es and resp_es.get("ok"):
+                if resp_es.get("empty"):
+                    meta["semantica"] = "sin vectores"
+                    return lex
+                usado_remoto_search = True
+                if TRAZA:
+                    _PERFIL["vec_ms"] = round((time.perf_counter() - t_vec) * 1000.0, 1)
+                _QV_CACHE.clear()
+                if "qv" in resp_es:
+                    _QV_CACHE[(sem["key"], query)] = resp_es["qv"]
+                top_ids = list(resp_es["top_ids"])
+                sim_by_id = {k: float(v) for k, v in resp_es["sim_by_id"].items()}
+                best_ord = {k: int(v) for k, v in resp_es["best_ord"].items()}
+                chunk_sims = {k: [float(x) for x in vs] for k, vs in resp_es["chunk_sims"].items()}
+                n = int(resp_es["n"])
+                mean = float(resp_es["mean"])
+                std = float(resp_es["std"])
+                med = float(resp_es["med"])
+                faltan_ids = [cid for cid in top_ids if cid not in lex_by_id]
+                fetched: dict[str, dict] = {}
+                if faltan_ids:
+                    marks = ",".join("?" * len(faltan_ids))
+                    for row in ctx.conn.execute(f"SELECT {DOC_SELECT} FROM docs d WHERE d.id IN ({marks})", faltan_ids):
+                        fetched[row[0]] = _row_to_cand(row)
+                order = [lex_by_id.get(cid) or fetched[cid] for cid in top_ids if cid in lex_by_id or cid in fetched]
+        if not usado_remoto_search:
+            cands, mat = _vector_matrix(ctx, sem, include_overturned)
+            if TRAZA:
+                _PERFIL["vec_ms"] = round((time.perf_counter() - t_vec) * 1000.0, 1)
+            if mat is None or not cands:
+                meta["semantica"] = "sin vectores"
+                return lex
+            if preload_rer is not None:
+                qv = embed_texts(sem, [sem["q_prefix"] + query], preload=preload_rer)[0]
+            else:
+                qv = embed_texts(sem, [sem["q_prefix"] + query])[0]
+            _QV_CACHE.clear()
+            _QV_CACHE[(sem["key"], query)] = qv
+            sims = mat @ qv
+            order, sim_by_id, best_ord = _dense_docs(cands, sims)
+            chunk_sims = {}  # similitud de cada trozo, por seccion (para el foco del pasaje)
+            for c, s in zip(cands, sims):
+                chunk_sims.setdefault(c["id"], []).append(float(s))
+            doc_sims = [sim_by_id[c["id"]] for c in order]
+            n = len(order)
+            mean = sum(doc_sims) / n
+            std = math.sqrt(sum((x - mean) ** 2 for x in doc_sims) / n) + 1e-6
+            med = _mediana(doc_sims)
     except Exception as exc:  # un fallo del modelo no tumba la busqueda: queda la lexica
         meta["semantica"] = "error"
         meta["semantica_error"] = f"{type(exc).__name__}: {exc}"[:300]
         return lex
-    np = sem["np"]
-    order, sim_by_id, best_ord = _dense_docs(cands, sims)
-    chunk_sims: dict[str, list[float]] = {}  # similitud de cada trozo, por seccion (para el foco del pasaje)
-    for c, s in zip(cands, sims):
-        chunk_sims.setdefault(c["id"], []).append(float(s))
-    doc_sims = np.array([sim_by_id[c["id"]] for c in order], dtype=np.float32)
-    n = len(order)
-    mean, std, med = float(np.mean(doc_sims)), float(np.std(doc_sims)) + 1e-6, float(np.median(doc_sims))
     # Con n documentos el z-score maximo posible es sqrt(n-1): el umbral se adapta al corpus.
     z_cap = 0.85 * math.sqrt(n - 1) if n > 1 else 0.0
-    lex_by_id = {c["id"]: c for c in lex}
-    lex_ids = set(lex_by_id)
     # Copias: los dicts de la matriz viven en la cache entre consultas y no se tocan.
     dense = [lex_by_id.get(c["id"]) or dict(c, origen="semantica")
              for c in order[:RERANK_BUDGET] if sim_by_id[c["id"]] >= sem["cand_sim"]]
-    rer_thread.join()
+    if rer_thread is not None:
+        rer_thread.join()
     rer = rer_box.get("ctx")
     if rer is not None:
         rer = _aplicar_umbrales_conformal(ctx, rer)
@@ -763,6 +927,13 @@ def semantic_stage(ctx: Ctx, query: str, lex: list[dict], limit: int, include_ov
         en_pool = {c["id"] for c in pool}
         pool += [r for r in _run_fts(ctx, build_fts_query(tokenize_query(query), "OR"), 3, include_overturned, meta,
                                      kinds=("estado", "pendiente")) if r["id"] not in en_pool]
+    estrictos_pre = [i["rx"] for i in ids or [] if i["estricto"]]
+    exact_idx_pre: list[int] = []
+    if ID_ESTRICTO_POOL_ON and estrictos_pre and not vigente and pool:
+        exact_idx_pre = [i for i, c in enumerate(pool)
+                         if all(rx.search(fold(f"{c['title']} {c['section']} {c['body']}")) for rx in estrictos_pre)]
+        if not (3 <= len(exact_idx_pre) < len(pool)):
+            exact_idx_pre = []
     if not pool:
         meta["abstencion"] = "sin candidatos"
         return []
@@ -770,9 +941,99 @@ def semantic_stage(ctx: Ctx, query: str, lex: list[dict], limit: int, include_ov
     pares = pares_numero(query)
     # El reranker lee el trozo donde estan el codigo, la version o el par palabra + numero de la consulta.
     rxs = [i["rx"] for i in ids or []] + regex_pares(pares)
+    # Salto seguro del cross-encoder: cuando el candidato #1 es a la vez valido lexico (cubre todas las palabras),
+    # #1 denso con similitud muy alta (>= 0.48) y margen muy amplio sobre el #2 (>= 0.14) y z >= 2.5.
+    if (RERANK_SALTO_ON and not vigente and not rxs and len(order) >= 2
+            and len(tokenize_query(query)) >= 2):
+        d0 = order[0]
+        s0_d = sim_by_id.get(d0["id"], 0.0)
+        s1_d = sim_by_id.get(order[1]["id"], 0.0)
+        l0 = lex_by_id.get(d0["id"])
+        l1 = lex_by_id.get(order[1]["id"])
+        sep_ok = (s0_d - s1_d) >= 0.14 or ((s0_d - s1_d) >= 0.07 and not (l1 and l1.get("valido")))
+        if (l0 is not None and l0.get("valido") and s0_d >= 0.48 and sep_ok
+                and (s0_d - mean) / std >= 2.5 and not _nota_caducada(l0)):
+            l0["score_sem"] = float(rer["high"])
+            l0["rer_gap"] = 1.0
+            l0["rer_text"] = _rerank_passage(l0, best_ord, terms, rxs)
+            l0["chunk_sims"] = chunk_sims.get(l0["id"], [])
+            l0["firme"] = True
+            meta["rerank_salto"] = True
+            meta["rerank"] = [(l0["id"], round(l0["score_sem"], 3), 1.0, round(s0_d, 3), 1.0)]
+            return [l0]
+    med_override: float | None = None
     try:
         texts = [_rerank_passage(c, best_ord, terms, rxs) for c in pool]
-        if RERANK_DOS_TANDAS_ON and not rxs and not vigente and len(pool) > RERANK_TANDA1:
+        if exact_idx_pre:
+            # Poda en 2 fases para codigos estrictos (>= 3 secciones exactas): puntua primero solo las secciones
+            # que contienen el codigo; si la mejor ya destaca sobre sus hermanas, evita puntuar otros codigos
+            # similares. Si no destaca (p. ej. todas las hermanas son relevantes), evalua fase 2 sobre el pool completo.
+            l_ex = [float(x) for x in rerank_pairs(rer, [(query, texts[i]) for i in exact_idx_pre])]
+            med_ex = _mediana(l_ex)
+            best_pos = max(range(len(l_ex)), key=l_ex.__getitem__)
+            best_sc = l_ex[best_pos]
+            best_c = pool[exact_idx_pre[best_pos]]
+            toks_no_q_pre = [t for t in tokenize_query(query) if fold(t) not in _INTERROGATIVOS]
+            ex_ok = rerank_accepts(rer, best_sc, best_sc - med_ex) or (
+                len(toks_no_q_pre) >= 2 and best_sc >= rer["mid"] + 0.35 and (best_sc - med_ex) >= 0.35
+                and _token_hits(best_c, toks_no_q_pre, ctx.syn, allow_prefix=True)[1] == len(toks_no_q_pre)
+            )
+            if ex_ok:
+                pool = [pool[i] for i in exact_idx_pre]
+                texts = [texts[i] for i in exact_idx_pre]
+                logits = l_ex
+                med_override = med_ex
+                meta["rerank_tandas"] = 1
+            else:
+                ex_set = set(exact_idx_pre)
+                rest_idx = [i for i in range(len(pool)) if i not in ex_set]
+                l_rest = [float(x) for x in rerank_pairs(rer, [(query, texts[i]) for i in rest_idx])]
+                logits_full = [0.0] * len(pool)
+                for idx_i, sc in zip(exact_idx_pre, l_ex):
+                    logits_full[idx_i] = sc
+                for idx_i, sc in zip(rest_idx, l_rest):
+                    logits_full[idx_i] = sc
+                logits = logits_full
+        elif RERANK_PODA_ON and not rxs and not vigente and len(pool) > RERANK_PODA_TOP + 1:
+            # Fase 1: candidatos prioritarios + 1 ancla en el percentil 50 del pool para estimar la mediana real.
+            k_top = RERANK_PODA_TOP
+            m_pool = len(pool)
+            a1 = max(k_top, m_pool // 2)
+            s1_idx = list(range(k_top)) + [a1]
+            s1_set = set(s1_idx)
+            s2_idx = [i for i in range(m_pool) if i not in s1_set]
+            l1 = [float(x) for x in rerank_pairs(rer, [(query, texts[i]) for i in s1_idx])]
+            top_l1 = l1[:k_top]
+            anc_l1 = l1[k_top:]
+            med_est = _mediana(top_l1 + [anc_l1[0]] * (m_pool - k_top))
+            o1 = sorted(top_l1, reverse=True)
+            top_sims = [sim_by_id.get(pool[i]["id"], 0.0) for i in range(k_top)]
+            max_top_sim = max(top_sims) if top_sims else 0.0
+            tail_cands = [pool[i] for i in s2_idx]
+            tail_strong = any(c.get("valido") or c.get("con_id")
+                              or sim_by_id.get(c["id"], 0.0) >= max(sem["strong_sim"], max_top_sim)
+                              for c in tail_cands)
+            tail_lex2 = any(c.get("lex_hits", 0) >= 2 for c in tail_cands)
+            suelo_poda = rer["mid"] - (rer["high"] - rer["mid"])
+            win_clear = (not tail_strong and rerank_accepts(rer, o1[0], o1[0] - med_est)
+                         and (o1[0] >= rer["high"] or (len(o1) > 1 and o1[0] - o1[1] >= 0.35)))
+            abs_clear = (not tail_strong and not tail_lex2 and o1[0] < suelo_poda
+                         and max_top_sim < sem["strong_sim"])
+            if win_clear or abs_clear:
+                pool = [pool[i] for i in s1_idx]
+                texts = [texts[i] for i in s1_idx]
+                logits = l1
+                med_override = med_est
+                meta["rerank_tandas"] = 1
+            else:
+                l2 = [float(x) for x in rerank_pairs(rer, [(query, texts[i]) for i in s2_idx])]
+                logits_full = [0.0] * m_pool
+                for idx_i, sc in zip(s1_idx, l1):
+                    logits_full[idx_i] = sc
+                for idx_i, sc in zip(s2_idx, l2):
+                    logits_full[idx_i] = sc
+                logits = logits_full
+        elif RERANK_DOS_TANDAS_ON and not rxs and not vigente and len(pool) > RERANK_TANDA1:
             # Idea 15: si en la primera tanda la mejor es alta y le saca margen a la segunda, no sigue.
             l1 = [float(x) for x in rerank_pairs(rer, [(query, t) for t in texts[:RERANK_TANDA1]])]
             o = sorted(l1, reverse=True)
@@ -792,10 +1053,12 @@ def semantic_stage(ctx: Ctx, query: str, lex: list[dict], limit: int, include_ov
     # referencia es la nota media fija del reranker (o la mediana real si es mayor): nota media + salto sobre
     # ella, o nota alta. En un proyecto grande un pool corto ya es evidencia (los demas no pasaron el filtro).
     n_docs = ctx.conn.execute("SELECT COUNT(*) FROM docs").fetchone()[0]
-    if len(logits) < 5 and n_docs <= RERANK_BUDGET:
-        med_logit = max(rer["mid"], float(np.median(logits)) if len(logits) >= 3 else rer["mid"])
+    if med_override is not None:
+        med_logit = med_override
+    elif len(logits) < 5 and n_docs <= RERANK_BUDGET:
+        med_logit = max(rer["mid"], _mediana(logits) if len(logits) >= 3 else rer["mid"])
     else:
-        med_logit = float(np.median(logits)) if len(logits) >= 3 else rer["mid"] - 1.0
+        med_logit = _mediana(logits) if len(logits) >= 3 else rer["mid"] - 1.0
     for logit, c, t in zip(logits, pool, texts):
         c.setdefault("origen", "vigente")
         c["score_sem"] = logit
@@ -848,8 +1111,30 @@ def semantic_stage(ctx: Ctx, query: str, lex: list[dict], limit: int, include_ov
                        round(sim_by_id.get(c["id"], 0.0), 3), round(c["rer_cov"], 3)) for c in ranked[:5]]
     # El par palabra + numero ("paso 4") basta con la nota media. Un codigo o version, no: sin la nota que
     # contesta, otra que solo nombra la version ("2.6.0 publicada el...") tambien la contiene.
+    toks_no_q = [t for t in toks if fold(t) not in _INTERROGATIVOS] if ID_ESTRICTO_POOL_ON and estrictos else []
+
+    def _exacto_confirmado(c: dict) -> bool:
+        if not (ID_ESTRICTO_POOL_ON and c["exacto"] and len(toks_no_q) >= 2):
+            return False
+        if c["score_sem"] < rer["mid"] + 0.35 or c["rer_gap"] < 0.35:
+            return False
+        return _token_hits(c, toks_no_q, ctx.syn, allow_prefix=True)[1] == len(toks_no_q)
+
     accepted = [c for c in ranked if rerank_accepts(rer, c["score_sem"], c["rer_gap"]) or c.get("vigente")
-                or (c["exacto"] and pares and c["score_sem"] >= rer["mid"])]
+                or (c["exacto"] and pares and c["score_sem"] >= rer["mid"]) or _exacto_confirmado(c)]
+    # Ola 5: en parafrasis/bilingue sin solape lexico (rer_cov <= 0,15), el cross-encoder penaliza el logit
+    # ~0,5-0,7 puntos. Si bi-encoder y cross-encoder coinciden en el mismo #1 con margen claro sobre #2 y la
+    # mediana real del pool (>= 3 candidatos), se acepta solo en banda VERIFICA (sujeto a validacion de tipo/premisa).
+    if CONSENSO_PARAFRASIS_ON and not accepted and len(ranked) >= 3 and len(order) >= 2:
+        c0 = ranked[0]
+        if c0["id"] == order[0]["id"] and c0.get("rer_cov", 1.0) <= 0.15:
+            s0_d = sim_by_id.get(c0["id"], 0.0)
+            s1_d = sim_by_id.get(order[1]["id"], 0.0)
+            z0 = (s0_d - mean) / std if n > 1 else 2.0
+            if (s0_d >= 0.33 and (s0_d - s1_d) >= 0.08 and z0 >= 1.5
+                    and c0["score_sem"] >= rer["mid"] - 0.75 and c0["rer_gap"] >= 0.50):
+                c0["consenso_parafrasis"] = True
+                accepted = [c0]
     # Con "ahora"/"actual" manda la linea vigente del estado; despues, lo que contiene el codigo o el par exacto.
     # Entre los exactos, el que cubre mas palabras de la consulta; a igualdad, la ficha del codigo.
     fuente = fuente_pedida(query) if FUENTE_ON else []
@@ -967,29 +1252,89 @@ def cites_overturned(c: dict, over: dict[str, str]) -> bool:
     return False
 
 
+_FECHA_ISO_RE = _lre(r"(\d{4})-(\d{2})-(\d{2})")
+_HEX_COMMIT_RE = _lre(r"^[0-9a-f]{7,40}$")
+
+
+def _ymd_to_days(y: int, m: int, d: int) -> int:
+    if not (1 <= m <= 12 and 1 <= d <= 31):
+        raise ValueError("fecha invalida")
+    md = (0, 31, 29 if (y % 4 == 0 and (y % 100 != 0 or y % 400 == 0)) else 28,
+          31, 30, 31, 30, 31, 31, 30, 31, 30, 31)[m]
+    if d > md:
+        raise ValueError("fecha invalida")
+    y -= m <= 2
+    era = (y if y >= 0 else y - 399) // 400
+    yoe = y - era * 400
+    doy = (153 * (m + (9 if m <= 2 else -3)) + 2) // 5 + d - 1
+    doe = yoe * 365 + yoe // 4 - yoe // 100 + doy
+    return era * 146097 + doe - 719468
+
+
 def days_since_date(date_str: str) -> int:
-    m = re.search(r"(\d{4}-\d{2}-\d{2})", date_str or "")
+    m = _FECHA_ISO_RE.search(date_str or "")
     if not m:
         return 0
     try:
-        ts = time.mktime(time.strptime(m.group(1), "%Y-%m-%d"))
+        d_doc = _ymd_to_days(int(m.group(1)), int(m.group(2)), int(m.group(3)))
     except ValueError:
         return 0
-    return max(0, int((time.time() - ts) / 86400))
+    now = time.localtime()
+    return max(0, _ymd_to_days(now.tm_year, now.tm_mon, now.tm_mday) - d_doc)
 
 
 def is_stale_in_git(code_repo: Path | None, verified_commit: str, ref_paths: list[str], cache: dict) -> bool:
     if code_repo is None or not verified_commit or not ref_paths:
         return False
     key = (verified_commit, tuple(ref_paths))
-    if key not in cache:
-        out = git_cmd(code_repo, "rev-list", "--count", f"{verified_commit}..HEAD", "--", *ref_paths)
-        cache[key] = bool(out.isdigit() and int(out) > 0)
-    return cache[key]
+    if key in cache:
+        return cache[key]
+    vc_low = verified_commit.lower()
+    head = cache.get("_head_sha")
+    if head is None:
+        head = _git_head_sha(code_repo)
+        cache["_head_sha"] = head
+    if head and _HEX_COMMIT_RE.match(vc_low) and head.startswith(vc_low):
+        cache[key] = False
+        return False
+    disk_p: Path | None = None
+    disk_entries: dict | None = None
+    ekey = f"{vc_low}|" + "\x00".join(ref_paths)
+    if head and _HEX_COMMIT_RE.match(vc_low) and (code_repo / "memoria" / ".mem").is_dir():
+        disk_p = code_repo / "memoria" / ".mem" / "git-stale.json"
+        if "_disk" not in cache:
+            data = {}
+            try:
+                if disk_p.is_file():
+                    raw = json.loads(disk_p.read_text(encoding="utf-8"))
+                    if isinstance(raw, dict) and raw.get("head") == head and isinstance(raw.get("entries"), dict):
+                        data = raw["entries"]
+            except (OSError, ValueError):
+                data = {}
+            cache["_disk"] = data
+        disk_entries = cache["_disk"]
+        if ekey in disk_entries:
+            val = bool(disk_entries[ekey])
+            cache[key] = val
+            return val
+    out = git_cmd(code_repo, "rev-list", "--count", f"{verified_commit}..HEAD", "--", *ref_paths)
+    val = bool(out.isdigit() and int(out) > 0)
+    cache[key] = val
+    if disk_p is not None and disk_entries is not None and out.isdigit():
+        disk_entries[ekey] = val
+        try:
+            payload = json.dumps({"head": head, "entries": disk_entries}, ensure_ascii=False)
+            tmp = disk_p.with_name(f".{disk_p.name}.{os.getpid()}.tmp")
+            tmp.write_text(payload, encoding="utf-8")
+            os.replace(tmp, disk_p)
+        except OSError:
+            pass
+    return val
 
 
 def _result_from(ctx: Ctx, c: dict, query_terms: list[str], score: float) -> dict:
-    refs = json.loads(c["referenced_paths"]) if c["referenced_paths"] else []
+    raw_refs = c["referenced_paths"]
+    refs = json.loads(raw_refs) if raw_refs and raw_refs != "[]" else []
     stale_git = is_stale_in_git(ctx.code_repo, c["verified_commit"], refs, ctx.git_cache)
     age = days_since_date(c["confirmada"]) if (c["kind"] == "nota" and "historico" not in c["file"].lower()) else 0
     stale_age = age > DIAS_CADUCA
@@ -1038,8 +1383,13 @@ def search_ctx(ctx: Ctx, query: str, limit: int = 5, include_overturned: bool = 
     for ident in identificadores(query):
         docs = _docs_con_id(ctx, ident, include_overturned)
         if docs:
+            if ident.get("prefijo_espacio"):
+                ident = dict(ident, estricto=True)
             id_docs.append((ident, docs))
         elif ident["estricto"]:
+            faltan.append(ident["texto"])
+        elif IDENT_ESPACIO_ON and ident.get("prefijo_espacio") and _prefijo_es_codigo_corpus(
+                ctx, ident["prefijo_espacio"], include_overturned):
             faltan.append(ident["texto"])
     if faltan:
         meta["abstencion"] = f"la memoria no menciona nunca '{', '.join(faltan)}'"
@@ -1160,7 +1510,7 @@ def search_ctx(ctx: Ctx, query: str, limit: int = 5, include_overturned: bool = 
     return {"results": results, "meta": meta, "cands": final, "ids": ids}
 
 
-_FUENTE_RE = re.compile(r"\b(?:segun|de acuerdo con|conforme a|according to)\s+(.+)$")
+_FUENTE_RE = _lre(r"\b(?:segun|de acuerdo con|conforme a|according to)\s+(.+)$")
 _FUENTE_VACIAS = frozenset({"el", "la", "los", "las", "lo", "del", "de", "la", "nuestra", "nuestro", "su", "sus", "the",
                             "a", "an", "our", "of"})
 
@@ -1224,7 +1574,7 @@ def _con_identificadores(ctx: Ctx, lex: list[dict], id_docs: list[tuple[dict, li
         docs = sorted(docs, key=lambda r: (not ident["rx"].search(fold(f"{r['title']} {r['section']}")),
                                            not any(ln.lstrip().startswith("|") and ident["rx"].search(fold(ln))
                                                    for ln in (r["body"] or "").splitlines()), r["bm25"]))
-        for k, r in enumerate(docs[:4]):
+        for k, r in enumerate(docs[:8 if ID_ESTRICTO_POOL_ON else 4]):
             if r["id"] in by_id:
                 by_id[r["id"]]["id_prio"] = min(k, by_id[r["id"]].get("id_prio", k))
                 continue

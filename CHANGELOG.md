@@ -3,6 +3,39 @@
 All notable changes to certeza. Versions follow `X.Y.Z`; every version point is kept in sync by
 `python herramientas/subir_version.py --check`.
 
+## 1.1.0 - 2026-12-20
+
+Major performance, memory, and precision release plus an on-demand agent skills catalog — with **0 new
+dependencies** and **0 regressions** verified on Hard v2 (Turbo CI run `50608615060`: 191/269, `doc@1` 75.5%
++0.8 pp, sealed `test` 60.7% +0.9 pp, top-5+`[VERIFICA]` ceiling 86.2%, 0 forbidden leaks, MCP = CLI).
+
+### Added
+
+- **On-demand skills catalog (`skills_catalogo.py`, `certeza skills`, MCP `buscar_skill`):** index and search
+  specialized agent skills in `~/.agents/skills-catalogo` on demand instead of preloading them at boot, keeping
+  agent startup under 12 KB.
+- **No-regression optimization harness (`herramientas/bucle_eval.py`, `docs/bucle-optimizacion.md`):**
+  automated system + daily + blind-calibration + hard-benchmark verification loop.
+
+### Changed / Performance
+
+- **CLI & worker speed:** lexical CLI startup `178.5 → ~55 ms`; cold semantic worker `4,939 → 1,973 ms`;
+  repeated query `775.7 → 76.3 ms` (`0.00 s` CPU); `ask-todos` across 27 projects `3,298 → 288 ms` (11.5×);
+  `pulso` `544 → ~125 ms` (4.5×); `arranque` `220 → ~90 ms` (2.5×); `frescura` `830 → 320 ms` (auto `.pyc`
+  cache in `plantilla/mem.py`); 1,000-chunk lexical indexing `1,726 → ~250 ms` (7×); parallel LPT embedder
+  `17.6 → 62.6 chunks/s` (3.56×, 0.0 diff); 4× concurrent p95 `1,439 → 402 ms` (3.6×).
+- **RAM & disk footprint:** semantic worker RAM `1,639 → ~340 MB` (−79%) via ONNX external-data mmap and Win64
+  working-set cap (~282 MB after 30 queries across 3 DBs); ONNX model cache `2,444 → 1,204 MB` (−1.24 GB,
+  zero-copy + safe GC); Q8 vector storage `2,743 → 1,687 B/chunk` (backwards-compatible with float16).
+- **Retrieval quality:** calibration paraphrases `17.5% → 47.5%` with 0 wrong answers; calibration traps
+  `65% → 90%`; `search` Recall@5 `95% → 100%` with fewer tokens (`57.2 → 38.4 tok`).
+
+### Fixed
+
+- Cross-platform CI fixes: `test_privacidad.py` SVG path exclusions (`iconos.tsx`, `Privacidad.tsx`),
+  `test_ingesta.py` frontmatter hash collision on Linux, Windows `icacls` explicit ACE cleanup in
+  `nube/config.py`, and macOS CI timing margin in `test_worker_cola.py`.
+
 ## 1.0.0 - 2026-12-12
 
 First stable release. Retrieval is unchanged: the paired A/B run on the hard benchmark, without cache, gives

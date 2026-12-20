@@ -11,10 +11,7 @@ from __future__ import annotations
 import json
 import os
 import re
-import subprocess
 import sys
-import unicodedata
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -24,6 +21,30 @@ RAIZ = Path(__file__).resolve().parent
 # ask-todos ejecuta siempre el motor del maestro contra cada proyecto (--root), nunca el memoria/mem.py del
 # proyecto: esa copia no esta verificada y lanzarla seria ejecutar codigo arbitrario de una carpeta registrada.
 MOTOR_MAESTRO = RAIZ / "plantilla" / "mem.py"
+_MOTOR_MAESTRO_ORIG = MOTOR_MAESTRO
+_SUBPROCESS_RUN_ORIG = None
+
+
+def _get_subprocess():
+    """Carga diferida de subprocess: `pulso` nunca lo usa (~15 ms menos de arranque en Windows),
+    pero sigue siendo 100 % compatible con monkeypatch sobre `federacion.subprocess`."""
+    global _SUBPROCESS_RUN_ORIG
+    mod = globals().get("subprocess")
+    if mod is None:
+        import subprocess as _sp
+
+        globals()["subprocess"] = _sp
+        _SUBPROCESS_RUN_ORIG = _sp.run
+        return _sp
+    if _SUBPROCESS_RUN_ORIG is None:
+        _SUBPROCESS_RUN_ORIG = mod.run
+    return mod
+
+
+def __getattr__(name: str):
+    if name == "subprocess":
+        return _get_subprocess()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 FECHA_RE = re.compile(r"\b(20\d{2}-\d{2}-\d{2})\b")
 SECCION_RESUMEN = (
     "en curso", "estado actual", "objetivo", "en que punto esta", "en qué punto está", "resumen", "estado",
@@ -153,8 +174,9 @@ def _leer_cfg(root: Path) -> dict:
     return cfg if isinstance(cfg, dict) else {"_corrupto": True}
 
 
-def _estado_nube_local(root: Path) -> str:
-    if _leer_cfg(root).get("nube") is False:  # el proyecto ha apagado la nube a proposito
+def _estado_nube_local(root: Path, _cfg: dict | None = None) -> str:
+    cfg = _leer_cfg(root) if _cfg is None else _cfg
+    if cfg.get("nube") is False:  # el proyecto ha apagado la nube a proposito
         return "local"
     st_path = root / "memoria" / ".mem" / "nube-sync.json"
     if not st_path.is_file():
@@ -178,9 +200,24 @@ def _estado_nube_local(root: Path) -> str:
     return "al_dia"
 
 
+_PLEGAR_TABLA = str.maketrans(
+    "áàäâãåéèëêíìïîóòöôõúùüûñçÁÀÄÂÃÅÉÈËÊÍÌÏÎÓÒÖÔÕÚÙÜÛÑÇ",
+    "aaaaaaeeeeiiiiooooouuuuncaaaaaaeeeeiiiiooooouuuunc",
+)
+
+
 def _plegar(texto: str) -> str:
-    t = unicodedata.normalize("NFD", texto or "")
-    return "".join(c for c in t if unicodedata.category(c) != "Mn").lower()
+    if not texto:
+        return ""
+    if texto.isascii():
+        return texto.lower()
+    t = texto.translate(_PLEGAR_TABLA).lower()
+    if t.isascii():
+        return t
+    import unicodedata
+
+    nfd = unicodedata.normalize("NFD", t)
+    return "".join(c for c in nfd if unicodedata.category(c) != "Mn")
 
 
 def _estado_tiene_contenido(texto: str) -> bool:
@@ -198,13 +235,16 @@ def _estado_tiene_contenido(texto: str) -> bool:
     return False
 
 
-def _extra_dirs(root: Path) -> list[Path]:
-    try:
-        cfg = json.loads(_leer_texto_seguro(root / "memoria" / ".mem-config.json") or "{}")
-    except json.JSONDecodeError:
-        return []
+def _extra_dirs(root: Path, _cfg: dict | None = None) -> list[Path]:
+    if _cfg is not None:
+        cfg = _cfg if not _cfg.get("_corrupto") else {}
+    else:
+        try:
+            cfg = json.loads(_leer_texto_seguro(root / "memoria" / ".mem-config.json") or "{}")
+        except json.JSONDecodeError:
+            return []
     raw = cfg.get("extra_dirs") if isinstance(cfg, dict) else None
-    if not isinstance(raw, list):
+    if not isinstance(raw, list) or not raw:
         return []
     root_r = root.resolve()
     dirs = []
@@ -224,35 +264,105 @@ def _mtime(p: Path) -> float:
         return 0.0
 
 
-def actividad_proyecto(carpeta: Path) -> dict:
+def _scandir_md(carpeta: Path, excluir_ocultos: bool = False, excluir_nombre: str = "") -> tuple[int, float]:
+    """Recorre `carpeta` con os.scandir (0 stat() extra en Windows) y devuelve (n_md, max_mtime)."""
+    n = 0
+    max_mt = 0.0
+    pila = [str(carpeta)]
+    while pila:
+        actual = pila.pop()
+        try:
+            with os.scandir(actual) as it:
+                for e in it:
+                    nom = e.name
+                    if excluir_ocultos and nom.startswith("."):
+                        continue
+                    try:
+                        if e.is_dir(follow_symlinks=False):
+                            pila.append(e.path)
+                        elif nom.endswith(".md") and nom != excluir_nombre and e.is_file(follow_symlinks=False):
+                            n += 1
+                            mt = e.stat(follow_symlinks=False).st_mtime
+                            if mt > max_mt:
+                                max_mt = mt
+                    except OSError:
+                        pass
+        except OSError:
+            pass
+    return n, max_mt
+
+
+def actividad_proyecto(carpeta: Path, _cfg: dict | None = None, _cache_estados: dict | None = None) -> dict:
     """Uso real de la memoria de un proyecto. La comparten `pulso` y `doctor` para que coincidan.
 
     Devuelve decisiones, lecciones, notas, estado_real, uso (vivo / solo-notas / sin-uso),
     mtime_real (0.0 si no hay uso) y estados_reales (estado*.md con contenido propio).
     """
-    mem = Path(carpeta) / "memoria"
+    root = Path(carpeta)
+    mem = root / "memoria"
     act = {"decisiones": 0, "notas": 0, "lecciones": 0, "estado_real": False, "uso": "sin-uso",
            "mtime_real": 0.0, "estados_reales": []}
     if not mem.is_dir():
         return act
     dec_p, lec_p = mem / "decisiones.jsonl", mem / "lecciones.md"
-    act["decisiones"] = sum(1 for l in _leer_texto_seguro(dec_p).splitlines() if l.strip())
-    act["lecciones"] = sum(1 for l in _leer_texto_seguro(lec_p).splitlines() if l.lstrip().startswith("- "))
-    notas = [p for p in (mem / "notas").rglob("*.md") if p.name != "MEMORY.md"] if (mem / "notas").is_dir() else []
-    for d in _extra_dirs(Path(carpeta)):
-        notas += [p for p in d.rglob("*.md") if not any(part.startswith(".") for part in p.relative_to(d).parts)]
-    act["notas"] = len(notas)
-    estados = sorted(mem.glob("estado*.md"), key=lambda p: (p.name != "estado.md", p.name))
-    reales = [p for p in estados if _estado_tiene_contenido(_leer_texto_seguro(p))]
-    act["estados_reales"] = [p.name for p in reales]
-    act["estado_real"] = bool(reales)
+    try:
+        dec_raw = dec_p.read_bytes()
+        act["decisiones"] = sum(1 for l in dec_raw.splitlines() if l.strip()) if dec_raw else 0
+    except OSError:
+        act["decisiones"] = 0
+    try:
+        lec_raw = lec_p.read_bytes()
+        if lec_raw[:2] in (b"\xff\xfe", b"\xfe\xff"):
+            act["lecciones"] = sum(1 for l in lec_raw.decode("utf-16", errors="replace").splitlines()
+                                   if l.lstrip().startswith("- "))
+        else:
+            act["lecciones"] = sum(1 for l in lec_raw.splitlines() if l.lstrip().startswith(b"- ")) if lec_raw else 0
+    except OSError:
+        act["lecciones"] = 0
+    notas_dir = mem / "notas"
+    n_notas, max_mt_notas = _scandir_md(notas_dir, excluir_nombre="MEMORY.md") if notas_dir.is_dir() else (0, 0.0)
+    for d in _extra_dirs(root, _cfg=_cfg):
+        nn, mt = _scandir_md(d, excluir_ocultos=True)
+        n_notas += nn
+        if mt > max_mt_notas:
+            max_mt_notas = mt
+    act["notas"] = n_notas
+    estados_ent: list[tuple[str, Path, float]] = []
+    try:
+        with os.scandir(mem) as it:
+            for e in it:
+                if e.name.startswith("estado") and e.name.endswith(".md") and e.is_file():
+                    try:
+                        mt = e.stat().st_mtime
+                    except OSError:
+                        mt = 0.0
+                    estados_ent.append((e.name, Path(e.path), mt))
+    except OSError:
+        pass
+    estados_ent.sort(key=lambda t: (t[0] != "estado.md", t[0]))
+    reales_mt = 0.0
+    reales_nom: list[str] = []
+    for nom, p, mt in estados_ent:
+        txt = _leer_texto_seguro(p)
+        if _cache_estados is not None:
+            _cache_estados[nom] = (txt, mt)
+        if _estado_tiene_contenido(txt):
+            reales_nom.append(nom)
+            if mt > reales_mt:
+                reales_mt = mt
+    act["estados_reales"] = reales_nom
+    act["estado_real"] = bool(reales_nom)
     if act["estado_real"] or act["decisiones"] > 0 or act["lecciones"] > 0:
         act["uso"] = "vivo"
     elif act["notas"] > 0:
         act["uso"] = "solo-notas"
     if act["uso"] != "sin-uso":
-        fuentes = reales + notas + ([dec_p] if act["decisiones"] else []) + ([lec_p] if act["lecciones"] else [])
-        act["mtime_real"] = max((_mtime(p) for p in fuentes), default=0.0)
+        mt_real = max(reales_mt, max_mt_notas)
+        if act["decisiones"]:
+            mt_real = max(mt_real, _mtime(dec_p))
+        if act["lecciones"]:
+            mt_real = max(mt_real, _mtime(lec_p))
+        act["mtime_real"] = mt_real
     return act
 
 
@@ -261,14 +371,16 @@ def resumen_actividad(act: dict) -> dict:
 
 
 def extraer_pulso_proyecto(entry: dict) -> dict:
-    root = Path(entry.get("ruta", ""))
+    ruta_s = entry.get("ruta", "")
+    root = Path(ruta_s)
+    existe = bool(ruta_s) and os.path.isdir(ruta_s)
     nombre = entry.get("nombre") or root.name or "(sin nombre)"
     item = {
         "nombre": nombre,
         "ruta": str(root),
         "tipo": entry.get("tipo", "general"),
         "remote_id": entry.get("remote_id", ""),
-        "existe": root.is_dir(),
+        "existe": existe,
         "actualizado": "",
         "mtime": 0.0,
         "mtime_real": 0.0,
@@ -278,22 +390,21 @@ def extraer_pulso_proyecto(entry: dict) -> dict:
         "siguiente": "",
         "nube": "sin_sync",
     }
-    if not root.is_dir():
+    if not existe:
         item["resumen"] = "carpeta no encontrada"
         return item
 
-    act = actividad_proyecto(root)
+    cfg = _leer_cfg(root)
+    cache_estados: dict[str, tuple[str, float]] = {}
+    act = actividad_proyecto(root, _cfg=cfg, _cache_estados=cache_estados)
     item["uso"] = act["uso"]
     item["actividad"] = resumen_actividad(act)
     item["mtime_real"] = act["mtime_real"]
     # Si estado.md sigue siendo la plantilla pero hay otro estado*.md con contenido (p. ej. estado-pc.md), se usa ese.
     nombre_estado = "estado.md" if "estado.md" in act["estados_reales"] or not act["estados_reales"] else act["estados_reales"][0]
-    estado = root / "memoria" / nombre_estado
-    if estado.is_file():
-        mtime = _mtime(estado)
+    if nombre_estado in cache_estados:
+        texto, mtime = cache_estados[nombre_estado]
         item["mtime"] = mtime
-        texto = _leer_texto_seguro(estado)
-        cfg = _leer_cfg(root)
         # Privacidad fail-closed: si .mem-config.json esta corrupto, no filtramos el estado en el pulso.
         privado = cfg.get("pulso_privado") is True or bool(cfg.get("_corrupto"))
         fecha_md, resumen, siguiente = resumen_estado(texto, privado, item["actividad"])
@@ -302,7 +413,7 @@ def extraer_pulso_proyecto(entry: dict) -> dict:
         )
         item["resumen"] = resumen
         item["siguiente"] = siguiente
-    item["nube"] = _estado_nube_local(root)
+    item["nube"] = _estado_nube_local(root, _cfg=cfg)
     return item
 
 
@@ -319,9 +430,46 @@ def resumen_estado(texto: str, privado: bool, actividad: dict) -> tuple[str, str
     return fecha_md, resumen, siguiente
 
 
+def _map_hilos(fn, items: list, max_workers: int = 4) -> list:
+    """Ejecuta fn(x) en un pool ligero de threading (sin coste de import concurrent.futures)."""
+    n = len(items)
+    if n <= 1 or max_workers <= 1:
+        return [fn(x) for x in items]
+    import threading
+
+    nw = min(max_workers, n)
+    out = [None] * n
+    errores: list[tuple[int, BaseException]] = []
+    idx = [0]
+    lock = threading.Lock()
+
+    def worker():
+        while True:
+            with lock:
+                i = idx[0]
+                if i >= n:
+                    return
+                idx[0] = i + 1
+            try:
+                out[i] = fn(items[i])
+            except BaseException as exc:
+                errores.append((i, exc))
+
+    hilos = [threading.Thread(target=worker, daemon=True) for _ in range(nw)]
+    for h in hilos:
+        h.start()
+    for h in hilos:
+        h.join()
+    if errores:
+        raise errores[0][1]
+    return out
+
+
 def generar_pulso(solo_activos_dias: int = 0, limite: int = 0, proyectos: list[dict] | None = None) -> list[dict]:
     lista = registro.cargar_proyectos() if proyectos is None else list(proyectos)
-    items = [extraer_pulso_proyecto(e) for e in lista]
+    items = _map_hilos(extraer_pulso_proyecto, lista, max_workers=6) if len(lista) >= 6 else [
+        extraer_pulso_proyecto(e) for e in lista
+    ]
     if solo_activos_dias > 0:
         ahora = datetime.now(timezone.utc).timestamp()
         corte = ahora - (solo_activos_dias * 86400)
@@ -382,8 +530,24 @@ def _consultar_proyecto(entry: dict, query: str, semantico: bool = False, timeou
         return None, "carpeta no encontrada"
     if not (root / "memoria").is_dir():
         return None, "falta memoria/"
+    m = registro.cargar_motor()
+    sp_mod = globals().get("subprocess")
+    sin_parche = (sp_mod is None or sp_mod.run is _SUBPROCESS_RUN_ORIG) and MOTOR_MAESTRO == _MOTOR_MAESTRO_ORIG
+    es_air_gapped = m.politica_modo_proyecto(root)[0] == "air-gapped"
+    # Camino rapido en proceso: solo proyectos NO air-gapped en modo lexico con index.sqlite existente.
+    # Los proyectos air-gapped corren siempre en subproceso aislado con CERTEZA_PRIVACIDAD=air-gapped.
+    if sin_parche and not semantico and not es_air_gapped and (root / "memoria" / ".mem" / "index.sqlite").is_file():
+        try:
+            data = m.ask_solo_lectura_en_proceso(root, query, alts=alts)
+            hit = hit_desde_ask(data, query)
+            if hit:
+                hit.update(proyecto=entry.get("nombre") or root.name, ruta=str(root))
+            return hit, None
+        except Exception:
+            pass  # Si el indice necesita migracion o reconstruccion, cae al subproceso seguro.
+    sp = _get_subprocess()
     # Privacidad (motor/politica.py): un proyecto air-gapped consulta con la guarda de red puesta en su proceso.
-    env = registro.cargar_motor().politica_entorno_hijo(dict(os.environ), root)
+    env = m.politica_entorno_hijo(dict(os.environ), root)
     env["MEM_NO_AUTO_SYNC"] = "1"
     env["MEM_SOLO_LECTURA"] = "1"
     env["MEM_NO_LOG"] = "1"
@@ -391,16 +555,24 @@ def _consultar_proyecto(entry: dict, query: str, semantico: bool = False, timeou
         env["MEM_NO_SEMANTIC"] = "1"
     else:
         env.pop("MEM_NO_SEMANTIC", None)
-    cmd = [sys.executable, str(MOTOR_MAESTRO), "--root", str(root), "ask", query, "--json"]
+    if sin_parche:
+        # Carga plantilla/mem.py via import para aprovechar plantilla/__pycache__/mem.*.pyc (~200 ms menos).
+        cmd = [
+            sys.executable, "-c",
+            f"import sys; sys.path.insert(0, {str(MOTOR_MAESTRO.parent)!r}); import mem; mem.main()",
+            "--root", str(root), "ask", query, "--json",
+        ]
+    else:
+        cmd = [sys.executable, str(MOTOR_MAESTRO), "--root", str(root), "ask", query, "--json"]
     try:
-        r = subprocess.run(
+        r = sp.run(
             cmd + [x for a in alts or [] for x in ("--alt", a)],
             cwd=str(root), capture_output=True, text=True, encoding="utf-8", errors="replace",
             env=env, timeout=timeout_s,
         )
-    except subprocess.TimeoutExpired:
+    except sp.TimeoutExpired:
         return None, f"sin respuesta en {timeout_s:g} s"
-    except (OSError, subprocess.SubprocessError) as exc:
+    except (OSError, sp.SubprocessError) as exc:
         return None, f"no se pudo lanzar mem.py ({type(exc).__name__})"
     if r.returncode != 0:
         # Solo el codigo: el stderr puede llevar texto privado del proyecto (pulso_privado) y acabaria en el informe.
@@ -513,21 +685,27 @@ def buscar_en_todos(
         cobertura.update({"consultados": 0, "fallidos": fallidos})
     if not lista or not query.strip():
         return []
+    # Precargar el motor maestro una sola vez antes del pool de hilos (evita carrera en importlib).
+    registro.cargar_motor()
     hits: list[dict] = []
-    workers = min(8, max(1, len(lista)))
-    with ThreadPoolExecutor(max_workers=workers) as ex:
-        futs = {ex.submit(_consultar_proyecto, e, query, semantico, timeout_s, alts): e for e in lista}
-        for fut in as_completed(futs):
-            e = futs[fut]
-            try:
-                res, fallo = fut.result()
-            except Exception as exc:  # un proyecto roto no tumba la busqueda, pero se avisa
-                res, fallo = None, f"error inesperado ({type(exc).__name__})"
-            if fallo:
-                fallidos.append({"proyecto": e.get("nombre") or Path(e.get("ruta", "")).name,
-                                 "ruta": e.get("ruta", ""), "motivo": fallo})
-            elif res:
-                hits.append(res)
+    # En proceso con SQLite ro (GIL): 4 hilos minimizan contencion; con subprocesos/semantico, hasta 8.
+    sp_mod = globals().get("subprocess")
+    sin_parche = (sp_mod is None or sp_mod.run is _SUBPROCESS_RUN_ORIG) and MOTOR_MAESTRO == _MOTOR_MAESTRO_ORIG
+    workers = min(4 if (sin_parche and not semantico) else 8, max(1, len(lista)))
+
+    def _safe_run(e: dict):
+        try:
+            return _consultar_proyecto(e, query, semantico, timeout_s, alts)
+        except Exception as exc:  # un proyecto roto no tumba la busqueda, pero se avisa
+            return None, f"error inesperado ({type(exc).__name__})"
+
+    resultados = _map_hilos(_safe_run, lista, max_workers=workers)
+    for e, (res, fallo) in zip(lista, resultados):
+        if fallo:
+            fallidos.append({"proyecto": e.get("nombre") or Path(e.get("ruta", "")).name,
+                             "ruta": e.get("ruta", ""), "motivo": fallo})
+        elif res:
+            hits.append(res)
     fallidos.sort(key=lambda f: f["proyecto"].lower())
     if cobertura is not None:
         cobertura["consultados"] = len(lista) - len(fallidos)

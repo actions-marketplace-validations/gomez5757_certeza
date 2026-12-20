@@ -6,6 +6,8 @@ def cloud_pending_path(root: Path) -> Path:
 
 
 def mark_cloud_pending(root: Path) -> None:
+    import secrets
+
     write_atomic(cloud_pending_path(root), json.dumps({"ts": time.time(), "n": secrets.token_hex(4)}) + "\n")
 
 
@@ -36,6 +38,8 @@ def trigger_cloud_sync(root: Path, direction: str) -> str:
     if certeza_py is None:
         return ""
     base = [sys.executable, str(certeza_py), "nube", "sync", "--carpeta", str(root), "--silencioso"]
+    import subprocess
+
     if direction == "pull":
         try:
             r = subprocess.run(base + ["--direccion", "pull", "--plazo", "5"], capture_output=True, text=True,

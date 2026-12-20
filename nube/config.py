@@ -160,8 +160,13 @@ def protect_path(path: Path) -> bool:
     if icacls is None:
         return False
     try:
-        r = subprocess.run([icacls, str(path), "/inheritance:r", "/grant:r", grant],
-                           capture_output=True, text=True, timeout=15)
+        r = subprocess.run(
+            [icacls, str(path), "/inheritance:r",
+             "/remove:g", "*S-1-5-32-544", "/remove:g", "*S-1-5-18",
+             "/remove:g", "*S-1-5-32-545", "/remove:g", "*S-1-1-0", "/remove:g", "*S-1-5-11",
+             "/grant:r", grant],
+            capture_output=True, text=True, timeout=15,
+        )
         return r.returncode == 0
     except (OSError, subprocess.SubprocessError):
         return False

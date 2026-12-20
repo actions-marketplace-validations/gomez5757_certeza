@@ -11,7 +11,7 @@ Unlike Mem0 (FastAPI + Postgres/pgvector + Neo4j) or Zep/Graphiti (graph server/
 - **Optional E2EE cloud & desktop app:** `MEM3` AES-256-GCM encrypted vault, native Tauri v2 desktop app, optional self-hosted team server (`certeza-server`), and zero-LLM Git PR gate (`certeza-puerta`).
 - **Technical and non-technical projects:** code repos, law/consulting case files, operations or study folders.
 
-> Status: **v1.0.0** open-source release (MIT). Full Spanish/English CLI (`--lang en|es`) and desktop UI, 2,500+ automated tests, and statically audited with Cloudflare `security-audit` and Google `mantis` threat-modeling.
+> Status: **v1.1.0** open-source release (MIT). Full Spanish/English CLI (`--lang en|es`) and desktop UI, 2,600+ automated tests, and statically audited with Cloudflare `security-audit` and Google `mantis` threat-modeling.
 
 ![certeza abstention demo](docs/imagenes/abstencion-demo.gif)
 
@@ -75,7 +75,10 @@ python ~/certeza/certeza.py mcp-config --client cursor --carpeta ~/path/to/your-
 
 It prints only the JSON snippet for that client (the destination file goes to stderr). The server is a local `stdio` process with no extra dependencies: tools `ask` and `expand` by default (221 tokens of tool definitions), `--write` adds an idempotent `decide`, and `--lectura alias=PATH` adds read-only `ask_todos` and `pulso` over other projects. It speaks MCP `2024-11-05` to `2025-11-25` (handshake) and `2026-07-28` (per-request metadata, `server/discover`). Tools take no file paths; only `memoria/` sources are indexed, in a private in-memory index, without following links and without anything that looks like a secret. Read-only use writes nothing to your project. `ask` returns what the CLI shows: the answer, `[VERIFICA]` with its alternative and up to 5 grey-zone candidates with their status marks. Measured on the hard benchmark v2 (paired A/B run 48591295931), MCP clients get the same agent ceiling as the CLI (86.2%, 0 questions differ) at 130.3 tokens per right answer.
 
-### What is included in v1.0.0
+### What is included in v1.1.0
+
+- **Extreme performance & low footprint (new in v1.1.0):** ~55 ms lexical CLI boot, 11.5× faster federated `ask-todos`, 7× faster indexing, 3.56× faster parallel embedding, −79% semantic worker RAM (~340 MB via ONNX mmap), −1.24 GB ONNX cache disk usage, Q8 vector storage, and higher paraphrase/trap/Recall@5 accuracy with 0 regressions.
+- **On-demand skills catalog (new in v1.1.0):** `certeza skills` CLI and MCP `buscar_skill` tool load specialized agent skills from `~/.agents/skills-catalogo` only when needed, keeping boot overhead ≤ 12 KB.
 
 - **Desktop & team app (`app/`):** native Tauri v2 + React + CodeMirror 6 workspace (and team web UI served by `certeza-server` at `/app`) with 6 screens — Notes, Review Inbox, Ask, Decisions, Privacy & AEPD, and Connect AIs — plus a 1-click project switcher, byte-for-byte Markdown preservation (Obsidian-compatible), strict CSP, and zero external network assets.
 - **Privacy & compliance:** `air-gapped` / `privado` / `equipo` modes enforced in code, `MEM3` encrypted cloud keyring with key rotation, 24-word BIP-39 recovery kit + Shamir k-of-n, per-client crypto-erasure certificates, provenance & quarantine (`cuarentena` / `verificada`), verifiable receipts (`--recibo`), MCP access log, and AEPD technical support report.

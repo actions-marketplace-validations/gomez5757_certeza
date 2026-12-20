@@ -14,6 +14,26 @@ importa `re` con un nombre propio.
 """
 import re as _privacidad_re
 
+
+class _PrivacidadLRE:
+    __slots__ = ("_p", "_f", "_r")
+
+    def __init__(self, p: str, f: int = 0):
+        self._p, self._f, self._r = p, f, None
+
+    def _g(self):
+        if self._r is None:
+            self._r = _privacidad_re.compile(self._p, self._f)
+        return self._r
+
+    def search(self, *a, **k): return self._g().search(*a, **k)
+    def match(self, *a, **k): return self._g().match(*a, **k)
+    def fullmatch(self, *a, **k): return self._g().fullmatch(*a, **k)
+    def findall(self, *a, **k): return self._g().findall(*a, **k)
+    def finditer(self, *a, **k): return self._g().finditer(*a, **k)
+    def sub(self, *a, **k): return self._g().sub(*a, **k)
+
+
 # Perfiles con datos de clientes o de terceros: ahi un dato personal en la memoria retiene la subida a la nube.
 PRIVACIDAD_PERFILES_REGULADOS = frozenset({"despacho", "consultoria"})
 PRIVACIDAD_LETRAS_DNI = "TRWAGMYFPDXBNJZSQVHLCKE"
@@ -21,15 +41,15 @@ PRIVACIDAD_LETRAS_DNI = "TRWAGMYFPDXBNJZSQVHLCKE"
 PRIVACIDAD_DOMINIOS_RESERVADOS = ("example.com", "example.org", "example.net")
 PRIVACIDAD_TLD_RESERVADOS = frozenset({"example", "test", "invalid", "localhost"})
 
-PRIVACIDAD_TARJETA = _privacidad_re.compile(r"(?<![\w\[-])(?:\d[ -]?){12,18}\d(?![\w-])")
-PRIVACIDAD_IBAN = _privacidad_re.compile(
+PRIVACIDAD_TARJETA = _PrivacidadLRE(r"(?<![\w\[-])(?:\d[ -]?){12,18}\d(?![\w-])")
+PRIVACIDAD_IBAN = _PrivacidadLRE(
     r"(?<![\w\[])[A-Z]{2}\d{2}(?:[ -]?[A-Z0-9]{4}){2,7}(?:[ -]?[A-Z0-9]{1,3})?(?![\w])", _privacidad_re.I)
-PRIVACIDAD_DNI = _privacidad_re.compile(r"(?<![\w\[])(\d{8})[ -]?([A-Za-z])(?![\w])")
-PRIVACIDAD_NIE = _privacidad_re.compile(r"(?<![\w\[])([XYZxyz])[ -]?(\d{7})[ -]?([A-Za-z])(?![\w])")
-PRIVACIDAD_CIF = _privacidad_re.compile(r"(?<![\w\[])([ABCDEFGHJNPQRSUVW])[ -]?(\d{7})[ -]?([0-9A-J])(?![\w])")
-PRIVACIDAD_EMAIL = _privacidad_re.compile(
+PRIVACIDAD_DNI = _PrivacidadLRE(r"(?<![\w\[])(\d{8})[ -]?([A-Za-z])(?![\w])")
+PRIVACIDAD_NIE = _PrivacidadLRE(r"(?<![\w\[])([XYZxyz])[ -]?(\d{7})[ -]?([A-Za-z])(?![\w])")
+PRIVACIDAD_CIF = _PrivacidadLRE(r"(?<![\w\[])([ABCDEFGHJNPQRSUVW])[ -]?(\d{7})[ -]?([0-9A-J])(?![\w])")
+PRIVACIDAD_EMAIL = _PrivacidadLRE(
     r"(?<![\w.+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")
-PRIVACIDAD_TELEFONO = _privacidad_re.compile(
+PRIVACIDAD_TELEFONO = _PrivacidadLRE(
     r"(?<![\w+\[])(?:(?:\+|00)\d{2,3}[ .-]?(?:\d[ .-]?){6,11}\d|[6-9](?:[ .-]?\d){8})(?![\w])")
 
 
