@@ -89,7 +89,7 @@ def test_fast_vec_mat_y_py_vecs_exactos(motor):
     b2 = struct.pack("<4e", *v2)
     mat = motor._FastVecMat([b1, b2])
     scores = mat @ qv
-    esp = [math.sumprod(v1, qv), math.sumprod(v2, qv)]
+    esp = [sum(x * y for x, y in zip(v1, qv)), sum(x * y for x, y in zip(v2, qv))]
     assert len(scores) == 2
     assert all(abs(a - b) < 1e-3 for a, b in zip(scores, esp))
     assert scores.argmax() == (0 if esp[0] >= esp[1] else 1)

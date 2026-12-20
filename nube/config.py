@@ -164,6 +164,7 @@ def protect_path(path: Path) -> bool:
             [icacls, str(path), "/inheritance:r",
              "/remove:g", "*S-1-5-32-544", "/remove:g", "*S-1-5-18",
              "/remove:g", "*S-1-5-32-545", "/remove:g", "*S-1-1-0", "/remove:g", "*S-1-5-11",
+             "/remove:g", "*S-1-3-4",
              "/grant:r", grant],
             capture_output=True, text=True, timeout=15,
         )

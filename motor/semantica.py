@@ -734,8 +734,11 @@ class _PyVecs:
         return self._rows
 
     def __matmul__(self, qv) -> _PyScores:
-        sumprod = math.sumprod
+        sumprod = _SUMPROD
         return _PyScores(sumprod(r, qv) for r in self._rows)
+
+
+_SUMPROD = getattr(math, "sumprod", None) or (lambda a, b: sum(x * y for x, y in zip(a, b)))
 
 
 _VEC_Q8_MAGIC = b"Q8"
@@ -819,7 +822,7 @@ class _FastVecMat:
             self._rows = rows
             self._scales = scales
             self._blobs = []
-        sumprod = math.sumprod
+        sumprod = _SUMPROD
         return _PyScores(sumprod(r, qv) * sc for r, sc in zip(rows, scales))
 
 
