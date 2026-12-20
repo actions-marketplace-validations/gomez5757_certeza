@@ -69,6 +69,10 @@ If you clone somewhere else, set `CERTEZA_HOME` to that folder. Optional: `pytho
 
 ### MCP server (Claude Desktop, Cursor, Windsurf, Claude Code, Zed)
 
+[![certeza MCP server](https://glama.ai/mcp/servers/gomez5757/certeza/badges/card.svg)](https://glama.ai/mcp/servers/gomez5757/certeza)
+
+You can also browse certeza's tools, quality score, and test it online on [Glama](https://glama.ai/mcp/servers/gomez5757/certeza).
+
 ```bash
 python ~/certeza/certeza.py mcp-config --client cursor --carpeta ~/path/to/your-project
 ```
