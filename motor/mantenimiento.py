@@ -19,7 +19,9 @@ def confirm_note(root: Path, note_ref: str, autor: str = "") -> str:
     if target.suffix.lower() != ".md" or not any(is_within(target, a) for a in allowed):
         raise PermissionError(f"Solo se confirman notas .md de memoria/notas o de extra_dirs: {note_ref}")
     hoy = time.strftime("%Y-%m-%d")
-    head = git_cmd(get_code_repo(root_r, cfg), "rev-parse", "--short", "HEAD")
+    _code_repo = get_code_repo(root_r, cfg)
+    _sha = _git_head_sha(_code_repo)
+    head = _sha[:7] if _sha else git_cmd(_code_repo, "rev-parse", "--short", "HEAD")
     with lock_for(root_r, "datos"):
         raw, bom = read_text_strict(target)
         fm = re.match(r"\A---[ \t]*\r?\n(.*?)^---[ \t]*\r?$", raw, re.S | re.M)
@@ -59,6 +61,8 @@ def confirm_note(root: Path, note_ref: str, autor: str = "") -> str:
 
 
 def inbox_add(root: Path, agent: str, section: str, text: str) -> Path:
+    import secrets
+
     inbox_dir = mem_dir(root) / "inbox"
     safe_agent = re.sub(r"[^a-zA-Z0-9_-]", "", agent) or "agente"
     safe_section = re.sub(r"[\r\n]+", " ", section).strip() or "General"
@@ -133,18 +137,70 @@ def boot_check(root: Path) -> dict:
     }
 
 
-def check_code_drift(root: Path, max_commits: int = 5) -> list[str]:
-    cfg = load_config(root)
-    code_repo = get_code_repo(root, cfg)
+def _check_code_drift_fast(root: Path, code_repo: Path, max_commits: int) -> tuple[bool, list[str], int, str]:
+    """Comprueba drift sin lanzar git si reflog o la cache (head_sha, since_ts, max_commits) ya deciden.
+    Devuelve (resuelto, commits, since_ts, head_sha)."""
     if not (code_repo / ".git").exists():
-        return []
-    estados = list((root / "memoria").glob("estado*.md"))
-    if not estados:
-        return []
-    since_ts = max(int(f.stat().st_mtime) for f in estados) + 120
+        return True, [], 0, ""
+    mem_p = root / "memoria"
+    since_ts = -1
+    try:
+        with os.scandir(mem_p) as it:
+            for e in it:
+                if e.name.startswith("estado") and e.name.endswith(".md") and e.is_file():
+                    ts = int(e.stat().st_mtime)
+                    if ts > since_ts:
+                        since_ts = ts
+    except OSError:
+        return True, [], 0, ""
+    if since_ts < 0:
+        return True, [], 0, ""
+    since_ts += 120
+    head_sha = _git_head_sha(code_repo)
+    if head_sha:
+        reflog = _git_reflog_head_ts(code_repo)
+        if reflog is not None and reflog[0] == head_sha and reflog[1] < since_ts:
+            return True, [], since_ts, head_sha
+        cache_p = root / "memoria" / ".mem" / "git-arranque.json"
+        try:
+            cached = json.loads(cache_p.read_text(encoding="utf-8"))
+            if (isinstance(cached, dict) and cached.get("head") == head_sha
+                    and cached.get("since") == since_ts and cached.get("n") == max_commits
+                    and isinstance(cached.get("out"), list)):
+                return True, list(cached["out"]), since_ts, head_sha
+        except (OSError, ValueError):
+            pass
+    return False, [], since_ts, head_sha
+
+
+def _trunc_commit_line(line: str, limit: int = 76) -> str:
+    return line if len(line) <= limit else (line[:limit - 1].rstrip() + "…")
+
+
+def _check_code_drift_git(root: Path, code_repo: Path, since_ts: int, max_commits: int, head_sha: str) -> list[str]:
     out = git_cmd(code_repo, "log", f"--since=@{since_ts}", f"-n{max_commits}", "--pretty=format:%h %ad %s",
                   "--date=short", "--", ".", ":(exclude)memoria")
-    return [line.strip() for line in out.splitlines() if line.strip()] if out else []
+    commits = [_trunc_commit_line(line.strip()) for line in out.splitlines() if line.strip()] if out else []
+    if head_sha and os.environ.get("MEM_SOLO_LECTURA") != "1":
+        cache_p = root / "memoria" / ".mem" / "git-arranque.json"
+        try:
+            cache_p.parent.mkdir(parents=True, exist_ok=True)
+            cache_p.write_text(
+                json.dumps({"head": head_sha, "since": since_ts, "n": max_commits, "out": commits}, ensure_ascii=False),
+                encoding="utf-8",
+            )
+        except OSError:
+            pass
+    return commits
+
+
+def check_code_drift(root: Path, max_commits: int = 5, _cfg: dict | None = None) -> list[str]:
+    cfg = load_config(root) if _cfg is None else _cfg
+    code_repo = get_code_repo(root, cfg)
+    resuelto, commits, since_ts, head_sha = _check_code_drift_fast(root, code_repo, max_commits)
+    if resuelto:
+        return commits
+    return _check_code_drift_git(root, code_repo, since_ts, max_commits, head_sha)
 
 
 def _porcelain_paths(line: str) -> list[str]:
@@ -155,13 +211,15 @@ def _porcelain_paths(line: str) -> list[str]:
     return [p.strip().strip('"') for p in m.group(1).split(" -> ") if p.strip()]
 
 
-def check_uncommitted_changes(root: Path, max_files: int = 5) -> dict:
-    cfg = load_config(root)
+def check_uncommitted_changes(root: Path, max_files: int = 5, _cfg: dict | None = None) -> dict:
+    cfg = load_config(root) if _cfg is None else _cfg
     code_repo = get_code_repo(root, cfg)
     if not (code_repo / ".git").exists():
         return {"total": 0, "archivos": []}
     archivos = []
-    for line in git_cmd(code_repo, "status", "--porcelain").splitlines():
+    # --no-renames y :(exclude)memoria evitan detectar renombres y escanear memoria/ (~20 ms menos en Windows).
+    for line in git_cmd(code_repo, "-c", "core.fscache=true", "status", "--porcelain", "--no-renames",
+                        "--", ".", ":(exclude)memoria").splitlines():
         paths = [p[2:] if p.startswith("./") else p for p in _porcelain_paths(line)]
         if paths and not all(p.startswith("memoria/") for p in paths):
             archivos.append(paths[-1])
@@ -178,11 +236,31 @@ def _run_startup(root: Path) -> dict:
     if flushed:
         trigger_cloud_sync(root, "push")  # estado.md cambio aqui: que suba como cualquier otra edicion
         avisos.append(f"Integrados {flushed} avisos pendientes de chats paralelos en memoria/estado.md.")
-    drift = check_code_drift(root, max_commits=4)
+    cfg = load_config(root)
+    code_repo = get_code_repo(root, cfg)
+    if (code_repo / ".git").exists():
+        resuelto, drift, since_ts, head_sha = _check_code_drift_fast(root, code_repo, 4)
+        if resuelto:
+            unc = check_uncommitted_changes(root, 5, cfg)
+        else:
+            # Solo crea un hilo ligero si drift realmente necesita lanzar git log.
+            import threading
+
+            drift_box: list[list[str]] = [[]]
+            th = threading.Thread(
+                target=lambda: drift_box.__setitem__(0, _check_code_drift_git(root, code_repo, since_ts, 4, head_sha)),
+                daemon=True,
+            )
+            th.start()
+            unc = check_uncommitted_changes(root, 5, cfg)
+            th.join()
+            drift = drift_box[0]
+    else:
+        drift = []
+        unc = {"total": 0, "archivos": []}
     if drift:
         avisos.append("Commits de codigo posteriores a memoria/estado.md (revisar si el estado se quedo atras):\n"
-                      + "\n".join(f"  - {c}" for c in drift))
-    unc = check_uncommitted_changes(root, max_files=5)
+                      + "\n".join(f"  - {_trunc_commit_line(c)}" for c in drift))
     if unc["total"]:
         resto = unc["total"] - len(unc["archivos"])
         lista = ", ".join(unc["archivos"]) + (f" +{resto} mas" if resto else "")
@@ -330,7 +408,7 @@ def find_missing_referenced_paths(root: Path, cfg: dict) -> list[str]:
 # "<fuente>:<bytes>:<sha256>" del archivo del que salio. Si el archivo ya no empieza por esos mismos bytes (se edito
 # o se borro algo), la nota sale [REVISAR]; nunca se reescribe. Que solo crezca por el final (chat o sesion con
 # mensajes nuevos) no cuenta como cambio.
-_FUENTE_SHA_ITEM_RE = re.compile(r"""^[ \t]*-[ \t]*["']?([a-z0-9][a-z0-9-]*):(\d+):([0-9a-f]{64})["']?[ \t]*\r?$""")
+_FUENTE_SHA_ITEM_RE = _lre(r"""^[ \t]*-[ \t]*["']?([a-z0-9][a-z0-9-]*):(\d+):([0-9a-f]{64})["']?[ \t]*\r?$""")
 
 
 def fuente_sha_items(raw: str) -> list[tuple[str, int, str]]:
@@ -353,6 +431,8 @@ def fuente_sha_items(raw: str) -> list[tuple[str, int, str]]:
 
 def huella_prefijo(ruta: Path, n: int | None = None) -> str:
     """sha256 de los `n` primeros bytes del archivo (o de todo si n es None), leyendo por bloques."""
+    import hashlib
+
     h, falta = hashlib.sha256(), n
     with open(ruta, "rb") as fh:
         while falta is None or falta > 0:

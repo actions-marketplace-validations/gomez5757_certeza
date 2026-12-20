@@ -208,3 +208,88 @@ def test_trabajador_rechaza_firma_falsa_y_acepta_clientes_antiguos(tmp_path: Pat
         mem._stop_semantic_worker()
         hilo.join(5.0)
     assert not hilo.is_alive()
+
+
+def test_cliente_cli_con_worker_activo_no_carga_onnx_local_y_permite_opt_in(monkeypatch) -> None:
+    import pytest
+
+    np = pytest.importorskip("numpy")
+    mem = _cargar_mem()
+    monkeypatch.delenv("MEM_NO_WORKER", raising=False)
+    monkeypatch.delenv("MEM_IS_WORKER", raising=False)
+    monkeypatch.delenv("MEM_NO_SEMANTIC", raising=False)
+    monkeypatch.delenv("MEM_NO_LOCAL_ONNX", raising=False)
+    monkeypatch.delenv("MEM_ALLOW_LOCAL_ONNX", raising=False)
+    monkeypatch.setattr(mem, "_ensure_worker", lambda timeout_start=3.0: None)
+    monkeypatch.setattr(mem, "_pick", lambda *a: mem.SEM_MODELS[0])
+
+    llamadas_local = []
+
+    def prohibido(*a, **k):
+        llamadas_local.append(a)
+        return None
+
+    monkeypatch.setattr(mem, "_load_onnx", prohibido)
+
+    # Por defecto en CLI con worker activo: nunca carga ONNX en proceso (evita N modelos x N consultas).
+    assert mem._no_local_onnx() is True
+    assert mem.get_semantic_ctx({}) is None and not llamadas_local
+    ctx = {"remote": True, "worker": None, "np": np, "name": "m", "rel": "r", "pooling": "mean"}
+    with pytest.raises(mem.SemanticUnavailable):
+        mem.embed_texts(ctx, ["hola"])
+    assert not llamadas_local
+
+    # Opt-in explicito: MEM_ALLOW_LOCAL_ONNX=1 vuelve a permitir carga local.
+    monkeypatch.setenv("MEM_ALLOW_LOCAL_ONNX", "1")
+    assert mem._no_local_onnx() is False
+
+
+def test_timeout_en_worker_vivo_no_reintenta_ni_duplica_carga(tmp_path: Path, monkeypatch) -> None:
+    import pytest
+    import threading
+
+    np = pytest.importorskip("numpy")
+    mem = _cargar_mem()
+    monkeypatch.delenv("MEM_NO_WORKER", raising=False)
+    monkeypatch.delenv("MEM_NO_SEMANTIC", raising=False)
+    monkeypatch.setenv("MEM_WORKER_STATE", str(tmp_path / "w_to.json"))
+
+    ev = threading.Event()
+    llamadas = []
+
+    def backend_lento(op, req):
+        llamadas.append(op)
+        ev.wait(2.0)
+        return {"ok": True, "vectors": [[1.0]]}
+
+    hilo = threading.Thread(target=mem._serve_semantic_worker,
+                            kwargs={"idle_s": 30.0, "backend": backend_lento, "poll": 0.02})
+    hilo.start()
+    try:
+        for _ in range(500):
+            st = mem._worker_read_state()
+            if st:
+                break
+            time.sleep(0.01)
+        assert st
+        resp = mem._worker_send(st, {"op": "embed", "model": "m", "rel": "r", "texts": ["q"]}, timeout=0.15)
+        assert resp == {"ok": False, "error": "timeout"}
+
+        # _remote_call no debe reintentar tras un timeout en un worker vivo.
+        envios = []
+
+        def send_to(s, payload, timeout=30.0):
+            envios.append(payload["op"])
+            return {"ok": False, "error": "timeout"}
+
+        with monkeypatch.context() as mp:
+            mp.setattr(mem, "_worker_send", send_to)
+            ctx = {"remote": True, "worker": st, "np": np, "name": "m", "rel": "r", "pooling": "mean"}
+            with pytest.raises(mem.SemanticUnavailable):
+                mem.embed_texts(ctx, ["q"])
+            assert envios == ["embed"]
+    finally:
+        ev.set()
+        mem._stop_semantic_worker()
+        hilo.join(5.0)
+    assert not hilo.is_alive()

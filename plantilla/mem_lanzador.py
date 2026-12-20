@@ -1,25 +1,25 @@
 """Lanzador fino del motor de certeza: delega en _mem_motor.py para reutilizar la cache .pyc de Python."""
 from __future__ import annotations
 
-import importlib.util
+import os
 import sys
-from pathlib import Path
 
-_DIR = Path(__file__).resolve().parent
-_MOTOR_PATH = _DIR / "_mem_motor.py"
+_DIR = os.path.dirname(os.path.abspath(__file__))
+_MOTOR_PATH = os.path.join(_DIR, "_mem_motor.py")
 
 
 def _cargar_motor():
-    if not _MOTOR_PATH.is_file():
+    if not os.path.isfile(_MOTOR_PATH):
         sys.stderr.write("ERROR: Falta memoria/_mem_motor.py (ejecuta: certeza propagar)\n")
         raise SystemExit(2)
     if __name__ == "__main__":
-        d = str(_DIR)
-        if d not in sys.path:
-            sys.path.insert(0, d)
+        if _DIR not in sys.path:
+            sys.path.insert(0, _DIR)
         import _mem_motor
 
         return _mem_motor
+    import importlib.util
+
     spec = importlib.util.spec_from_file_location(f"{__name__}__motor", _MOTOR_PATH)
     assert spec and spec.loader
     mod = importlib.util.module_from_spec(spec)

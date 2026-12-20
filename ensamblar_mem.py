@@ -189,7 +189,96 @@ def ensamblar(raiz: Path = RAIZ) -> bytes:
     comprobar_nombres_repetidos(list(zip(MODULOS, partes[1:])))
     ensamblado = "".join(partes)
     ast.parse(ensamblado, filename="plantilla/mem.py")
-    return ensamblado.encode("utf-8")
+    return _envolver_autocache_pyc(ensamblado).encode("utf-8")
+
+
+def _envolver_autocache_pyc(codigo: str) -> str:
+    """Envuelve el codigo ensamblado para auto-cachear su bytecode (.pyc) al ejecutarse como script directo.
+    Mantiene el codigo 100 % legible en texto plano (raw literal), sin dependencias y con fallback a compile()."""
+    import hashlib
+
+    sha16 = hashlib.sha256(codigo.encode("utf-8")).hexdigest()[:16]
+    # Partimos en literales raw si apareciera triple comilla simple o barra invertida al final de un trozo.
+    trozos = codigo.split("'''")
+    partes_lit: list[str] = []
+    for i, trozo in enumerate(trozos):
+        if i > 0:
+            partes_lit.append('"\'\'\'"')
+        if trozo.endswith("\\"):
+            partes_lit.append("r'''" + trozo[:-1] + "''' + '\\\\'")
+        else:
+            partes_lit.append("r'''" + trozo + "'''")
+    literal = " + ".join(partes_lit)
+    cargador = f"""\
+_MEM_SHA = "{sha16}"
+
+
+def _mem_bc_cargar(src, sha, ruta_archivo):
+    import marshal
+    import os
+    import sys
+
+    tag = getattr(sys.implementation, "cache_tag", None) or f"py{{sys.version_info[0]}}{{sys.version_info[1]}}"
+    hdr = f"CMBC1:{{tag}}:{{sha}}:\\n".encode("ascii")
+    cache_dir = None
+    cache_path = None
+    if ruta_archivo and ruta_archivo != "<string>":
+        base = os.path.dirname(os.path.abspath(ruta_archivo))
+        cand = os.path.join(base, "__pycache__")
+        seguro = True
+        if os.name != "nt":
+            try:
+                st = os.stat(cand if os.path.isdir(cand) else base)
+                seguro = (st.st_uid == os.getuid()) and ((st.st_mode & 0o002) == 0)
+            except OSError:
+                seguro = False
+        if seguro:
+            cache_dir = cand
+            cache_path = os.path.join(cand, f"_mem_bc_{{sha}}_{{tag}}.pyc")
+            try:
+                with open(cache_path, "rb") as fh:
+                    raw = fh.read()
+                if raw.startswith(hdr):
+                    return marshal.loads(raw[len(hdr):])
+            except Exception:
+                pass
+    co = compile(src, ruta_archivo or "<mem>", "exec")
+    if cache_dir and cache_path:
+        tmp = os.path.join(cache_dir, f"._mem_bc_{{sha}}_{{os.getpid()}}.tmp")
+        try:
+            os.makedirs(cache_dir, exist_ok=True)
+            with open(tmp, "wb") as fh:
+                fh.write(hdr)
+                fh.write(marshal.dumps(co))
+            os.replace(tmp, cache_path)
+            # Limpia caches de versiones previas del motor en el mismo __pycache__.
+            pref = "_mem_bc_"
+            suf = f"_{{tag}}.pyc"
+            keep = os.path.basename(cache_path)
+            try:
+                for nm in os.listdir(cache_dir):
+                    if nm.startswith(pref) and nm.endswith(suf) and nm != keep:
+                        try:
+                            os.unlink(os.path.join(cache_dir, nm))
+                        except OSError:
+                            pass
+            except OSError:
+                pass
+        except Exception:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+    return co
+
+
+_mem_co = _mem_bc_cargar(_MEM_SRC, _MEM_SHA, globals().get("__file__", ""))
+del _MEM_SRC, _MEM_SHA, _mem_bc_cargar
+exec(_mem_co, globals())
+"""
+    envuelto = f"{AVISO_GENERADO}_MEM_SRC = {literal}\n{cargador}"
+    ast.parse(envuelto, filename="plantilla/mem.py")
+    return envuelto
 
 
 def _escribir_atomico(dst: Path, data: bytes) -> None:

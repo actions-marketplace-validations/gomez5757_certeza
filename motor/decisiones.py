@@ -15,7 +15,7 @@ class DatosInvalidos(DecisionError):
 
 # Un id de decision llega de archivos compartidos (nube, Git, OAMF, servidor) y acaba en nombres de archivo y en
 # comandos: nunca separadores de ruta, `..`, `:`, caracteres reservados de Windows ni de control.
-_ID_DECISION_PELIGROSO = re.compile(r'[/\\:<>"|?*\x00-\x1f\x7f-\x9f\u2028\u2029]|\.\.')
+_ID_DECISION_PELIGROSO = _lre(r'[/\\:<>"|?*\x00-\x1f\x7f-\x9f\u2028\u2029]|\.\.')
 ID_DECISION_MAX = 200
 
 
@@ -26,6 +26,8 @@ def id_decision_seguro(rid) -> bool:
 
 
 def huella_decision(title: str, decision: str, why: str, discarded: str = "", supersedes: str = "") -> str:
+    import hashlib
+
     campos = [re.sub(r"\s+", " ", x or "").strip() for x in (title, decision, why, discarded, supersedes)]
     return hashlib.sha256(json.dumps(campos, ensure_ascii=False).encode("utf-8")).hexdigest()[:32]
 
@@ -176,6 +178,8 @@ def construir_decision(raw: list[dict], bad: list, title: str, decision: str, di
             raise DecisionError(f"La decision {old['id']} ya no esta vigente{hint}. Sustituye la vigente.")
         old_id = old["id"]
     taken = {r["id"] for r in records}
+    import secrets
+
     if semilla:
         new_id = make_id("dec", f"{semilla}|{title.strip()}|{decision.strip()}")
     else:
@@ -243,7 +247,12 @@ def add_decision(
     cfg = load_config(root)
     procedencia = procedencia_normalizar(procedencia)
     confianza = procedencia_confianza_entrada(cfg, procedencia, confianza)
-    head = git_cmd(get_code_repo(root, cfg), "rev-parse", "--short", "HEAD") if git else ""
+    if git:
+        _code_repo = get_code_repo(root, cfg)
+        _sha = _git_head_sha(_code_repo)
+        head = _sha[:7] if _sha else git_cmd(_code_repo, "rev-parse", "--short", "HEAD")
+    else:
+        head = ""
     date_iso = fecha.strip() or time.strftime("%Y-%m-%d")
     with lock_for(root, "datos", timeout=lock_timeout):
         raw, bad = read_decisions_raw(root)
@@ -252,13 +261,15 @@ def add_decision(
         if rec.get("reutilizada"):
             return rec
         _append_jsonl_atomic(decisions_path(root), [jsonl_line(rec)])
+        raw.append(rec)
+        res_recs, _ = resolve_decisions(raw)
         if clave:
             try:
-                write_decisions_index(root)
+                write_decisions_index(root, records=res_recs)
             except OSError:
                 rec = dict(rec, indice_pendiente=True)
         else:
-            write_decisions_index(root)
+            write_decisions_index(root, records=res_recs)
     if reindex:
         build_index(root)
     return rec
@@ -448,6 +459,6 @@ def write_decisions_index(root: Path, records: list[dict] | None = None) -> None
             continue
         dec_short = (r.get("decision") or "").replace("\n", " ").strip()[:100]
         lines.append(f"- `{r['id']}` | {r.get('date', '')} | {r.get('title', '')} — {dec_short}")
-    write_atomic(root / "memoria" / "decisiones-indice.md", "\n".join(lines) + "\n")
+    write_atomic(root / "memoria" / "decisiones-indice.md", "\n".join(lines) + "\n", sync=False)
 
 

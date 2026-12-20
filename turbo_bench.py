@@ -371,7 +371,8 @@ def _cargar_motor(motor_path: Path | None = None):
     mem = evaluar.cargar_modulo_mem(ruta)
     if os.environ.get("TURBO_EXIGIR_SEMANTICA") == "1":
         if not (mem.get_semantic_ctx({}) and mem.get_reranker_ctx({})):
-            raise SystemExit("capa semantica sin cargar (TURBO_EXIGIR_SEMANTICA=1)")
+            errs = getattr(mem, "_LOAD_ERRORS", {})
+            raise SystemExit(f"capa semantica sin cargar (TURBO_EXIGIR_SEMANTICA=1): {errs}")
     return mem
 
 

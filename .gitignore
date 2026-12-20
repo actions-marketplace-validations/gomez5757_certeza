@@ -12,3 +12,4 @@ proyectos.json
 build/
 dist/
 .venv/
+.benchmarks/

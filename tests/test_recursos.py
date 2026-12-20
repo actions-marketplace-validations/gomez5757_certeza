@@ -18,6 +18,16 @@ def test_hilos_de_onnx_con_techo(motor, monkeypatch):
         assert motor.onnx_hilos() == esperado
 
 
+def test_mem_onnx_threads_sobrescribe_hilos(motor, monkeypatch):
+    monkeypatch.setenv("MEM_ONNX_THREADS", "2")
+    assert motor.onnx_hilos() == 2
+    monkeypatch.setenv("MEM_ONNX_THREADS", "0")
+    assert motor.onnx_hilos() == 1
+    monkeypatch.setenv("MEM_ONNX_THREADS", "invalido")
+    monkeypatch.setattr(motor.os, "cpu_count", lambda: 8)
+    assert motor.onnx_hilos() == 4
+
+
 def test_evaluar_carga_el_motor_una_vez(tmp_path):
     ev = _evaluar()
     assert ev.cargar_modulo_mem(ev.PLANTILLA_MEM) is ev.cargar_modulo_mem(ev.PLANTILLA_MEM)

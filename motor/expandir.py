@@ -110,8 +110,8 @@ def expand_doc(root: Path, doc_id: str, query: str = "", max_chars: int = 0) -> 
         return expand_ctx(ctx, doc_id, query, max_chars)
 
 
-_PREMISA_RE = re.compile(r"^\s*(?:[-*+]\s*)?\**\s*premisa falsa\s*\**\s*:")
-_CORRECCION_RE = re.compile(r"^\s*(?:[-*+]\s*)?\**\s*correccion\s*\**\s*:")
+_PREMISA_RE = _lre(r"^\s*(?:[-*+]\s*)?\**\s*premisa falsa\s*\**\s*:")
+_CORRECCION_RE = _lre(r"^\s*(?:[-*+]\s*)?\**\s*correccion\s*\**\s*:")
 
 
 def _norm_pregunta(texto: str) -> str:

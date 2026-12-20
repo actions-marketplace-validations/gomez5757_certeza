@@ -37,6 +37,40 @@ def connect(db_path: Path) -> sqlite3.Connection:
         conn.execute("PRAGMA busy_timeout=15000")
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA synchronous=NORMAL")
+        conn.execute("PRAGMA cache_size=-512")
+    except BaseException:
+        conn.close()
+        raise
+    return conn
+
+
+def _sqlite_ro_uri(db_path: Path, immutable: bool = False) -> str:
+    """Construye URI file:/// para SQLite sin importar urllib.parse ni hacer resolve() salvo caracteres especiales."""
+    s = str(db_path)
+    if "%" in s or "?" in s or "#" in s or not os.path.isabs(s):
+        base = db_path.resolve().as_uri()
+    else:
+        s_fwd = s.replace("\\", "/")
+        base = f"file:///{s_fwd}" if not s_fwd.startswith("/") else f"file://{s_fwd}"
+    return base + ("?mode=ro&immutable=1" if immutable else "?mode=ro")
+
+
+def connect_ro(db_path: Path) -> sqlite3.Connection:
+    """Abre index.sqlite en modo estrictamente solo lectura (sin WAL ni escrituras ni candados).
+    Si no existe -wal con datos pendientes, usa immutable=1 (evita crear/limpiar -shm en disco)."""
+    wal_p = Path(str(db_path) + "-wal")
+    use_imm = False
+    try:
+        use_imm = not wal_p.exists() or wal_p.stat().st_size == 0
+    except OSError:
+        use_imm = False
+    uri = _sqlite_ro_uri(db_path, immutable=use_imm)
+    conn = sqlite3.connect(uri, uri=True, timeout=15, isolation_level=None)
+    try:
+        if not use_imm:
+            conn.execute("PRAGMA busy_timeout=15000")
+            conn.execute("PRAGMA query_only=ON")
+        conn.execute("PRAGMA cache_size=-512")
     except BaseException:
         conn.close()
         raise
@@ -59,10 +93,10 @@ _SCHEMA = [
     "CREATE TABLE doc_paths (path TEXT NOT NULL, id TEXT NOT NULL)",
     "CREATE INDEX doc_paths_path ON doc_paths(path)",
 ]
-# Un vector por trozo (ord 0, 1, ...) de cada seccion, en float16: la mitad de espacio que float32.
+# Un vector por trozo (ord 0, 1, ...) de cada seccion (WITHOUT ROWID elimina indice secundario duplicado).
 _VEC_SCHEMA = [
     "CREATE TABLE docs_vec (id TEXT NOT NULL, ord INTEGER NOT NULL, text_hash TEXT NOT NULL, vec BLOB NOT NULL, "
-    "PRIMARY KEY (id, ord))",
+    "PRIMARY KEY (id, ord)) WITHOUT ROWID",
 ]
 _SCHEMA += _VEC_SCHEMA
 _LINKS_SCHEMA = [
@@ -145,12 +179,15 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
             _migrar_indice_v6(conn)
             conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
         elif version != SCHEMA_VERSION:
+            import secrets
+
             for t in _OLD_TABLES:
                 conn.execute(f"DROP TABLE IF EXISTS {t}")
             for stmt in _SCHEMA:
                 conn.execute(stmt)
             conn.execute("INSERT INTO meta VALUES ('generation', '0')")
             conn.execute("INSERT INTO meta VALUES ('db_id', ?)", (secrets.token_hex(16),))
+            conn.execute("INSERT INTO meta VALUES ('fts_rowid_sync', '1')")
             conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
         conn.execute("COMMIT")
     except BaseException:
@@ -213,9 +250,9 @@ def parse_frontmatter(text: str) -> tuple[dict, str]:
 # Sintaxis de Obsidian (F11) en el texto legible de vectores y reranker: [[nota|Alias]] -> Alias,
 # [[nota#Seccion]] -> nota > Seccion y "> [!note] Titulo" -> "> Titulo". El indice lexico guarda el texto tal cual
 # (destino y alias se buscan los dos) y una nota sin esta sintaxis sale identica.
-_OBS_ALIAS_RE = re.compile(r"\[\[([^\[\]\n|]*?)\\?\|([^\[\]\n]+?)\]\]")
-_OBS_SECCION_RE = re.compile(r"\[\[([^\[\]\n|#]*)#\^?([^\[\]\n|#]+)\]\]")
-_OBS_CALLOUT_RE = re.compile(r"(?m)^([ \t]*(?:>[ \t]*)+)\[!([A-Za-z][\w-]*)\][+-]?[ \t]*(.*)$")
+_OBS_ALIAS_RE = _lre(r"\[\[([^\[\]\n|]*?)\\?\|([^\[\]\n]+?)\]\]")
+_OBS_SECCION_RE = _lre(r"\[\[([^\[\]\n|#]*)#\^?([^\[\]\n|#]+)\]\]")
+_OBS_CALLOUT_RE = _lre(r"(?m)^([ \t]*(?:>[ \t]*)+)\[!([A-Za-z][\w-]*)\][+-]?[ \t]*(.*)$")
 
 
 def obsidian_legible(text: str) -> str:
@@ -317,7 +354,7 @@ def chunk_body(text: str, size: int = SEM_CHUNK_CHARS, overlap: int = SEM_CHUNK_
 # el ultimo de la linea) se lee sin retroceso: tiempo lineal. Con `\s` y re.M era cubica: 3.000 saltos de linea, 139 s
 # (H7). En una sola linea acepta y captura lo mismo que aquella version salvo un valor vacio (solo blancos o
 # asteriscos tras los dos puntos), que ahora captura "" en vez de su ultimo blanco.
-_RESPONDE_A_RE = re.compile(r"^[^\S\n]*(?:[-*+][^\S\n]*)?(?:\*+[^\S\n]*)?(?:responde a|answers to)[^\S\n]*"
+_RESPONDE_A_RE = _lre(r"^[^\S\n]*(?:[-*+][^\S\n]*)?(?:\*+[^\S\n]*)?(?:responde a|answers to)[^\S\n]*"
                             r"(?:\*+[^\S\n]*)?:(?=[^\n])[^\S\n]*(?:\*+[^\S\n]*)?(\S(?:[^\S\n]*\S)*)?[^\S\n]*$",
                             re.I | re.M)
 RESPONDE_A_CHARS = 200
@@ -351,6 +388,8 @@ def chunk_texts(title: str, desc: str, sec: str, body: str) -> list[str]:
 
 
 def _sem_fields(kind: str, title: str, desc: str, sec: str, body: str) -> tuple[str, int]:
+    import hashlib
+
     material = "\x1f".join((SEM_CHUNK_VERSION, title or "", desc or "", sec or "", body or ""))
     if obsidian_legible(body or "") != (body or ""):
         material += "\x1fobsidian"  # su texto vectorial cambio con F11: vectores nuevos (el resto, la misma huella)
@@ -362,50 +401,120 @@ def _sem_fields(kind: str, title: str, desc: str, sec: str, body: str) -> tuple[
 OBSIDIAN_IGNORADAS = frozenset({".obsidian", ".trash"})
 
 
-def index_sources(root: Path, cfg: dict) -> tuple[list[tuple[str, Path, str]], list[str]]:
-    """Archivos que entran en el indice: (ruta relativa, ruta, tipo)."""
+def _index_sources_con_stats(root: Path, cfg: dict) -> tuple[list[tuple[str, Path, str, int, int]], list[str]]:
+    """Archivos que entran en el indice con (rel, path, kind, mtime_ns, size) en 1 solo recorrido os.scandir."""
     mem = root / "memoria"
-    out: list[tuple[str, Path, str]] = []
+    out: list[tuple[str, Path, str, int, int]] = []
     seen: set[str] = set()
 
-    def add(p: Path, kind: str) -> None:
-        rel = p.relative_to(root).as_posix()
-        if rel not in seen and p.is_file():
+    def add_stat(rel: str, p: Path, kind: str, mtime_ns: int, size: int) -> None:
+        if rel not in seen:
             seen.add(rel)
-            out.append((rel, p, kind))
+            out.append((rel, p, kind, mtime_ns, size))
+
+    def add_file(p: Path, rel: str, kind: str) -> None:
+        if rel in seen:
+            return
+        try:
+            st = p.stat()
+        except OSError:
+            return
+        if not os.path.isfile(p):
+            return
+        add_stat(rel, p, kind, st.st_mtime_ns, st.st_size)
 
     notas = mem / "notas"
-    if notas.is_dir():
-        for p in sorted(notas.glob("*.md")):
-            if p.name != "MEMORY.md":
-                add(p, "nota")
-    add(mem / "decisiones.jsonl", "decision")
-    add(mem / "lecciones.md", "leccion")
-    add(mem / "pendientes.md", "pendiente")
-    for p in sorted(mem.glob("estado*.md")):
-        add(p, "estado")
-    add(root / "AGENTS.md", "regla")  # reglas propias del proyecto (sin el bloque gestionado por certeza)
+    try:
+        with os.scandir(notas) as it:
+            entradas = [e for e in it if e.name.endswith(".md") and e.name != "MEMORY.md" and e.is_file()]
+        entradas.sort(key=lambda e: e.name)
+        for e in entradas:
+            try:
+                st = e.stat()
+                add_stat(f"memoria/notas/{e.name}", Path(e.path), "nota", st.st_mtime_ns, st.st_size)
+            except OSError:
+                pass
+    except OSError:
+        pass
+
+    # Un solo scandir sobre memoria/ para decisiones.jsonl, lecciones.md, pendientes.md y estado*.md.
+    mem_estados: list[tuple[str, Path, int, int]] = []
+    mem_fijos: dict[str, tuple[Path, int, int]] = {}
+    has_docs_dir = False
+    try:
+        with os.scandir(mem) as it:
+            for e in it:
+                nom = e.name
+                try:
+                    if nom == "documentos" and e.is_dir():
+                        has_docs_dir = True
+                    elif nom in ("decisiones.jsonl", "lecciones.md", "pendientes.md") and e.is_file():
+                        st = e.stat()
+                        mem_fijos[nom] = (Path(e.path), st.st_mtime_ns, st.st_size)
+                    elif nom.startswith("estado") and nom.endswith(".md") and e.is_file():
+                        st = e.stat()
+                        mem_estados.append((nom, Path(e.path), st.st_mtime_ns, st.st_size))
+                except OSError:
+                    pass
+    except OSError:
+        pass
+
+    for nom, kind in (("decisiones.jsonl", "decision"), ("lecciones.md", "leccion"), ("pendientes.md", "pendiente")):
+        if nom in mem_fijos:
+            p, mt, sz = mem_fijos[nom]
+            add_stat(f"memoria/{nom}", p, kind, mt, sz)
+    mem_estados.sort(key=lambda t: t[0])
+    for nom, p, mt, sz in mem_estados:
+        add_stat(f"memoria/{nom}", p, "estado", mt, sz)
+    add_file(root / "AGENTS.md", "AGENTS.md", "regla")  # reglas propias del proyecto (sin el bloque gestionado)
+
     extras, problems = resolve_extra_dirs(root, cfg)
-    doc_dirs = [("memoria/documentos", mem / "documentos")] if (mem / "documentos").is_dir() else []
+    doc_dirs = [("memoria/documentos", mem / "documentos")] if has_docs_dir else []
+    valid_sufs = DOC_TEXT_SUFFIXES | DOC_BIN_SUFFIXES
     for rel_dir, d in doc_dirs + extras:
-        for dirpath, dirnames, filenames in os.walk(d):
-            # .obsidian/ (ajustes de la boveda) y .trash/ (papelera de Obsidian) nunca se leen ni se tocan (F11).
-            dirnames[:] = sorted(x for x in dirnames if x not in EXCLUDED_PARTS and x not in OBSIDIAN_IGNORADAS)
-            for name in sorted(filenames):
-                suffix = Path(name).suffix.lower()
-                # "~$..." son los archivos de bloqueo que deja Office con el documento abierto.
-                if suffix not in DOC_TEXT_SUFFIXES | DOC_BIN_SUFFIXES or name.startswith("~$"):
-                    continue
-                p = Path(dirpath) / name
-                rel = f"{rel_dir}/{p.relative_to(d).as_posix()}"
-                if rel in seen or not p.is_file():
-                    continue
-                if suffix in DOC_BIN_SUFFIXES and p.stat().st_size > MAX_DOC_BIN_BYTES:
-                    problems.append(f"{rel} supera {MAX_DOC_BIN_BYTES // (1024 * 1024)} MB; no se indexa")
-                    continue
-                seen.add(rel)
-                out.append((rel, p, "doc"))
+        pila = [("", str(d))]
+        while pila:
+            sub_rel, cur = pila.pop()
+            try:
+                with os.scandir(cur) as it:
+                    ents = list(it)
+            except OSError:
+                continue
+            dirs_next: list[tuple[str, str]] = []
+            files_here: list[tuple[str, Path, str, int, int]] = []
+            for e in ents:
+                nom = e.name
+                try:
+                    if e.is_dir(follow_symlinks=False):
+                        if nom not in EXCLUDED_PARTS and nom not in OBSIDIAN_IGNORADAS:
+                            dirs_next.append((f"{sub_rel}/{nom}" if sub_rel else nom, e.path))
+                    elif e.is_file(follow_symlinks=False):
+                        if nom.startswith("~$"):
+                            continue
+                        dot = nom.rfind(".")
+                        suf = nom[dot:].lower() if dot > 0 else ""
+                        if suf not in valid_sufs:
+                            continue
+                        st = e.stat(follow_symlinks=False)
+                        rel = f"{rel_dir}/{sub_rel}/{nom}" if sub_rel else f"{rel_dir}/{nom}"
+                        if suf in DOC_BIN_SUFFIXES and st.st_size > MAX_DOC_BIN_BYTES:
+                            problems.append(f"{rel} supera {MAX_DOC_BIN_BYTES // (1024 * 1024)} MB; no se indexa")
+                            continue
+                        files_here.append((rel, Path(e.path), "doc", st.st_mtime_ns, st.st_size))
+                except OSError:
+                    pass
+            files_here.sort(key=lambda t: t[0])
+            for rel, p, kind, mt, sz in files_here:
+                add_stat(rel, p, kind, mt, sz)
+            dirs_next.sort(key=lambda t: t[0], reverse=True)
+            pila.extend(dirs_next)
     return out, problems
+
+
+def index_sources(root: Path, cfg: dict) -> tuple[list[tuple[str, Path, str]], list[str]]:
+    """Archivos que entran en el indice: (ruta relativa, ruta, tipo)."""
+    rows, problems = _index_sources_con_stats(root, cfg)
+    return [(rel, p, kind) for rel, p, kind, _, _ in rows], problems
 
 
 def _chunk_text(text: str, size: int = DOC_CHUNK_CHARS) -> list[str]:
@@ -479,6 +588,8 @@ def _csv_delimiter(text: str, suffix: str) -> str:
     best = max(counts, key=counts.get)
     if counts[best]:
         return best  # la cabecera manda: los CSV de Excel en Espana usan ";" y "," para decimales
+    import csv
+
     try:
         return csv.Sniffer().sniff(text[:4096], delimiters=";,\t").delimiter
     except csv.Error:
@@ -488,12 +599,16 @@ def _csv_delimiter(text: str, suffix: str) -> str:
 def _extract_doc_sections(p: Path, data: bytes) -> tuple[list[tuple[str, str]], str | None]:
     """Secciones (titulo, texto) de un documento .txt/.csv/.tsv/.pdf/.docx/.xlsx y un aviso opcional.
     Las librerias de PDF, Word y Excel son opcionales: si faltan, se avisa y se omite el archivo."""
+    import io
+
     suffix = p.suffix.lower()
     name = p.name
     if suffix == ".txt":
         text = decode_text(data).replace("\r\n", "\n").replace("\r", "\n")
         return _text_sections(text, p.stem), None
     if suffix in (".csv", ".tsv"):
+        import csv
+
         text = decode_text(data).replace("\r\n", "\n").replace("\r", "\n")
         rows = list(csv.reader(io.StringIO(text), delimiter=_csv_delimiter(text, suffix)))
         return _table_sections(rows, lambda a, b, unico: f"Filas {a}-{b}"), None
@@ -583,6 +698,8 @@ def _extract_doc_sections(p: Path, data: bytes) -> tuple[list[tuple[str, str]], 
 
 def _docx_parts(data: bytes) -> tuple[list[tuple[str, str]], list[list[list[str]]]]:
     """Parrafos (nombre de estilo, texto) y tablas de un .docx: python-docx si esta, si no la libreria estandar."""
+    import io
+
     try:
         import docx
     except ImportError:
@@ -599,6 +716,7 @@ _W_NS = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 
 def _docx_parts_stdlib(data: bytes) -> tuple[list[tuple[str, str]], list[list[list[str]]]]:
     """Lector de Word sin dependencias: zipfile + ElementTree sobre word/document.xml (y styles.xml)."""
+    import io
     import xml.etree.ElementTree as ET
     import zipfile
 
@@ -679,7 +797,7 @@ def _docs_for_sections(rel: str, sections: list[tuple[str, str]]) -> list[dict]:
 
 _KIND_PREFIX = {"nota": "not", "leccion": "lec", "pendiente": "pen", "estado": "est", "doc": "doc", "regla": "reg"}
 # Bloque que certeza.py inyecta igual en el AGENTS.md de todos los proyectos: no se indexa (ruido repetido).
-_MANAGED_BLOCK_RE = re.compile(r"<!-- certeza:seccion-memoria -->.*?<!-- /certeza:seccion-memoria -->\n?", re.S)
+_MANAGED_BLOCK_RE = _lre(r"<!-- certeza:seccion-memoria -->.*?<!-- /certeza:seccion-memoria -->\n?", re.S)
 
 
 def _docs_for_file(root: Path, rel: str, kind: str, raw: str, memory_desc: dict[str, str] | None = None) -> list[dict]:
@@ -754,7 +872,7 @@ def _docs_for_file(root: Path, rel: str, kind: str, raw: str, memory_desc: dict[
 
 
 _MEMORY_DESC_CACHE: dict = {}
-_MEMORY_LINE_RE = re.compile(r"^\s*[-*]\s*(?:\[[^\]\n]*\]\(\s*<?([^)\s>]+?\.md)>?\s*\)|`([^`\n]+?\.md)`)\s*[—–:-]+\s*(.+?)\s*$")
+_MEMORY_LINE_RE = _lre(r"^\s*[-*]\s*(?:\[[^\]\n]*\]\(\s*<?([^)\s>]+?\.md)>?\s*\)|`([^`\n]+?\.md)`)\s*[—–:-]+\s*(.+?)\s*$")
 
 
 def _memory_md_desc(root: Path) -> dict[str, str]:
@@ -801,23 +919,38 @@ def _norm_path(p: str) -> str:
     return p.replace("\\", "/").strip().lstrip("./").lower()
 
 
-def _delete_file_docs(conn: sqlite3.Connection, rel: str) -> None:
-    ids = [r[0] for r in conn.execute("SELECT id FROM docs WHERE file = ?", (rel,))]
-    for i in range(0, len(ids), 500):
-        chunk = ids[i:i + 500]
-        marks = ",".join("?" * len(chunk))
-        conn.execute(f"DELETE FROM docs_fts WHERE id IN ({marks})", chunk)
-        conn.execute(f"DELETE FROM doc_paths WHERE id IN ({marks})", chunk)
-        conn.execute(f"DELETE FROM doc_links WHERE src_id IN ({marks})", chunk)
+def _fts_rowid_sync_ok(conn: sqlite3.Connection) -> bool:
+    row = conn.execute("SELECT value FROM meta WHERE key = 'fts_rowid_sync'").fetchone()
+    return bool(row and row[0] == "1")
+
+
+def _delete_file_docs(conn: sqlite3.Connection, rel: str, *, fts_by_rowid: bool | None = None) -> list[str]:
+    rows = conn.execute("SELECT rowid, id FROM docs WHERE file = ?", (rel,)).fetchall()
+    if not rows:
+        return []
+    use_rowid = _fts_rowid_sync_ok(conn) if fts_by_rowid is None else fts_by_rowid
+    rids = [r[0] for r in rows]
+    ids = [r[1] for r in rows]
+    for i in range(0, len(rows), 500):
+        rchunk = rids[i:i + 500]
+        ichunk = ids[i:i + 500]
+        marks = ",".join("?" * len(ichunk))
+        if use_rowid:
+            conn.execute(f"DELETE FROM docs_fts WHERE rowid IN ({marks})", rchunk)
+        else:
+            conn.execute(f"DELETE FROM docs_fts WHERE id IN ({marks})", ichunk)
+        conn.execute(f"DELETE FROM doc_paths WHERE id IN ({marks})", ichunk)
+        conn.execute(f"DELETE FROM doc_links WHERE src_id IN ({marks})", ichunk)
     conn.execute("DELETE FROM docs WHERE file = ?", (rel,))
+    return ids
 
 
 # ---------------------------------------------------------------------
 # Red ligera de enlaces: [[wikilinks]], [texto](nota.md) y citas dec-/not-
 # ---------------------------------------------------------------------
-_WIKI_RE = re.compile(r"\[\[([^\[\]\n]+?)\]\]")
-_MDLINK_RE = re.compile(r"\[[^\]\n]*\]\(\s*<?([^)\s>]+)>?(?:\s+\"[^\"]*\")?\s*\)")
-_IDLINK_RE = re.compile(r"\b(?:dec|not)-[0-9a-f]{6,12}\b", re.I)
+_WIKI_RE = _lre(r"\[\[([^\[\]\n]+?)\]\]")
+_MDLINK_RE = _lre(r"\[[^\]\n]*\]\(\s*<?([^)\s>]+)>?(?:\s+\"[^\"]*\")?\s*\)")
+_IDLINK_RE = _lre(r"\b(?:dec|not)-[0-9a-f]{6,12}\b", re.I)
 
 
 def _link_key(text: str, path: bool = True) -> str:
@@ -847,6 +980,8 @@ def extract_doc_links(body: str, description: str = "") -> list[tuple[str, str]]
         # [[nota|Alias]], [[nota#Seccion]] y, dentro de tablas de Obsidian, [[nota\|Alias]]: el destino es "nota".
         add(_link_key(m.group(1).split("|", 1)[0].rstrip("\\").split("#", 1)[0]), "wiki")
     for m in _MDLINK_RE.finditer(text):
+        import urllib.parse
+
         dst = urllib.parse.unquote(m.group(1))
         if dst.startswith("#") or re.match(r"^[a-z][a-z0-9+.-]+:", dst, re.I):
             continue  # ancla pura o URL (http, https, mailto...)
@@ -858,49 +993,79 @@ def extract_doc_links(body: str, description: str = "") -> list[tuple[str, str]]
     return out
 
 
-def _insert_docs(conn: sqlite3.Connection, rel: str, kind: str, docs: list[dict]) -> int:
+def _insert_docs(conn: sqlite3.Connection, rel: str, kind: str, docs: list[dict], *,
+                 known_ids: set[str] | None = None, fts_by_rowid: bool = False,
+                 out_ids: set[str] | None = None) -> int:
     prefix = _KIND_PREFIX.get(kind, "doc")
     n = 0
+    fts_rows: list[tuple] = []
+    path_rows: list[tuple[str, str]] = []
+    link_rows: list[tuple[str, str, str]] = []
+    cur = conn.cursor()
     for ord_, d in enumerate(docs):
         doc_id = d["id"] or make_id(prefix, d["seed"])
-        clash = conn.execute("SELECT file FROM docs WHERE id = ?", (doc_id,)).fetchone()
-        if clash is not None:
+        if known_ids is not None:
+            clash = doc_id in known_ids
+        else:
+            clash = cur.execute("SELECT 1 FROM docs WHERE id = ?", (doc_id,)).fetchone() is not None
+        if clash:
             if kind == "decision":
                 continue  # id repetido en el jsonl: gana la primera aparicion resuelta
             base_seed = d["seed"] or doc_id
             doc_id = make_id(prefix, base_seed, 16)
             k = 2
-            while conn.execute("SELECT 1 FROM docs WHERE id = ?", (doc_id,)).fetchone():
+            while (doc_id in known_ids) if known_ids is not None else (
+                    cur.execute("SELECT 1 FROM docs WHERE id = ?", (doc_id,)).fetchone() is not None):
                 doc_id = make_id(prefix, f"{base_seed}|{k}", 16)
                 k += 1
+        if known_ids is not None:
+            known_ids.add(doc_id)
+        if out_ids is not None:
+            out_ids.add(doc_id)
         sem_hash, sem_ok = _sem_fields(kind, d["title"], d["description"], d["section"], d["body"])
         refs = d["referenced_paths"]
-        conn.execute(
+        cur.execute(
             "INSERT INTO docs VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (doc_id, kind, rel, ord_, d["title"], d["description"], d["section"], d["body"], d["status"],
-             d["superseded_by"] or "", d["verified_commit"], json.dumps(refs, ensure_ascii=False),
+             d["superseded_by"] or "", d["verified_commit"], json.dumps(refs, ensure_ascii=False) if refs else "[]",
              d["confirmada"], d["fuente"], sem_hash, sem_ok, d.get("confianza") or "verificada",
              d.get("canal") or "", d.get("capa") or ""),
         )
-        conn.execute("DELETE FROM docs_fts WHERE id = ?", (doc_id,))
-        conn.execute(
-            "INSERT INTO docs_fts (id, title, description, section, body) VALUES (?,?,?,?,?)",
-            (doc_id, d["title"].replace("-", " ") + (" " + d["fts_extra"] if d.get("fts_extra") else ""),
-             d["description"], d["fts_section"], d["body"]),
-        )
+        fts_title = d["title"].replace("-", " ") + (" " + d["fts_extra"] if d.get("fts_extra") else "")
+        if fts_by_rowid:
+            fts_rows.append((cur.lastrowid, doc_id, fts_title, d["description"], d["fts_section"], d["body"]))
+        else:
+            fts_rows.append((doc_id, fts_title, d["description"], d["fts_section"], d["body"]))
         for rp in refs:
             np_ = _norm_path(rp)
             if np_:
-                conn.execute("INSERT INTO doc_paths VALUES (?,?)", (np_, doc_id))
+                path_rows.append((np_, doc_id))
                 base = np_.rsplit("/", 1)[-1]
                 if base != np_:
-                    conn.execute("INSERT INTO doc_paths VALUES (?,?)", (base, doc_id))
+                    path_rows.append((base, doc_id))
         links = [(doc_id, t, k) for t, k in extract_doc_links(d["body"], d["description"])
                  if not (k == "id" and doc_id.startswith(t))]
-        links += [(doc_id, t, "sustituye") for t in d.get("sustituye") or [] if t]
+        if d.get("sustituye"):
+            links += [(doc_id, t, "sustituye") for t in d["sustituye"] if t]
         if links:
-            conn.executemany("INSERT INTO doc_links VALUES (?,?,?)", links)
+            link_rows.extend(links)
         n += 1
+    if fts_rows:
+        if fts_by_rowid:
+            cur.executemany(
+                "INSERT INTO docs_fts (rowid, id, title, description, section, body) VALUES (?,?,?,?,?,?)",
+                fts_rows,
+            )
+        else:
+            cur.executemany(
+                "INSERT INTO docs_fts (id, title, description, section, body) VALUES (?,?,?,?,?)",
+                fts_rows,
+            )
+    if path_rows:
+        cur.executemany("INSERT INTO doc_paths VALUES (?,?)", path_rows)
+    if link_rows:
+        cur.executemany("INSERT INTO doc_links VALUES (?,?,?)", link_rows)
+    cur.close()
     return n
 
 
@@ -938,6 +1103,8 @@ def _db_ident(conn: sqlite3.Connection) -> tuple[str, int]:
     vals = dict(conn.execute("SELECT key, value FROM meta WHERE key IN ('db_id', 'generation')").fetchall())
     dbid = vals.get("db_id")
     if not dbid:
+        import secrets
+
         try:
             conn.execute("INSERT OR IGNORE INTO meta VALUES ('db_id', ?)", (secrets.token_hex(16),))
             dbid = conn.execute("SELECT value FROM meta WHERE key = 'db_id'").fetchone()[0]
@@ -950,19 +1117,111 @@ def _modelos_cargados() -> bool:
     return any(v is not None for k, v in _SEM_CACHE.items() if k[0] == "sem")
 
 
-def precalcular_vectores(root: Path) -> dict:
+def _leer_todo_paralelo(todo: list[tuple]) -> list[tuple[bytes, str]]:
+    """Lee bytes y sha256 de archivos en paralelo (open/read sueltan el GIL en Windows)."""
+    n = len(todo)
+    if n < 16:
+        out = []
+        for _, p, _, _, _ in todo:
+            data = p.read_bytes()
+            out.append((data, sha256_bytes(data)))
+        return out
+    import threading
+
+    out: list[tuple[bytes, str] | None] = [None] * n
+    err: list[BaseException] = []
+    idx = [0]
+    lk = threading.Lock()
+    nw = min(8, n)
+
+    def _run():
+        while True:
+            with lk:
+                i = idx[0]
+                if i >= n:
+                    return
+                idx[0] = i + 1
+            try:
+                data = todo[i][1].read_bytes()
+                out[i] = (data, sha256_bytes(data))
+            except BaseException as exc:
+                err.append(exc)
+                return
+
+    hilos = [threading.Thread(target=_run, daemon=True) for _ in range(nw)]
+    for h in hilos:
+        h.start()
+    for h in hilos:
+        h.join()
+    if err:
+        raise err[0]
+    return out  # type: ignore[return-value]
+
+
+def _preparar_lote_docs(rel: str, kind: str, docs: list[dict], known_ids: set[str],
+                        next_rowid: list[int], doc_rows: list[tuple], fts_rows: list[tuple],
+                        path_rows: list[tuple], link_rows: list[tuple]) -> int:
+    """Acumula filas de un archivo en las listas de insercion masiva (camino rapido force=True)."""
+    prefix = _KIND_PREFIX.get(kind, "doc")
+    n = 0
+    for ord_, d in enumerate(docs):
+        doc_id = d["id"] or make_id(prefix, d["seed"])
+        if doc_id in known_ids:
+            if kind == "decision":
+                continue
+            base_seed = d["seed"] or doc_id
+            doc_id = make_id(prefix, base_seed, 16)
+            k = 2
+            while doc_id in known_ids:
+                doc_id = make_id(prefix, f"{base_seed}|{k}", 16)
+                k += 1
+        known_ids.add(doc_id)
+        rid = next_rowid[0]
+        next_rowid[0] = rid + 1
+        sem_hash, sem_ok = _sem_fields(kind, d["title"], d["description"], d["section"], d["body"])
+        refs = d["referenced_paths"]
+        doc_rows.append((
+            rid, doc_id, kind, rel, ord_, d["title"], d["description"], d["section"], d["body"], d["status"],
+            d["superseded_by"] or "", d["verified_commit"], json.dumps(refs, ensure_ascii=False) if refs else "[]",
+            d["confirmada"], d["fuente"], sem_hash, sem_ok, d.get("confianza") or "verificada",
+            d.get("canal") or "", d.get("capa") or "",
+        ))
+        fts_title = d["title"].replace("-", " ") + (" " + d["fts_extra"] if d.get("fts_extra") else "")
+        fts_rows.append((rid, doc_id, fts_title, d["description"], d["fts_section"], d["body"]))
+        for rp in refs:
+            np_ = _norm_path(rp)
+            if np_:
+                path_rows.append((np_, doc_id))
+                base = np_.rsplit("/", 1)[-1]
+                if base != np_:
+                    path_rows.append((base, doc_id))
+        for t, k in extract_doc_links(d["body"], d["description"]):
+            if not (k == "id" and doc_id.startswith(t)):
+                link_rows.append((doc_id, t, k))
+        if d.get("sustituye"):
+            for t in d["sustituye"]:
+                if t:
+                    link_rows.append((doc_id, t, "sustituye"))
+        n += 1
+    return n
+
+
+def precalcular_vectores(root: Path, _candidate_ids: list[str] | None = None,
+                         _conn: sqlite3.Connection | None = None, _cfg: dict | None = None) -> dict:
     """Vectores pendientes de la capa semantica (0 dependencias: si no hay modelos, no hace nada)."""
-    sem = get_semantic_ctx(load_config(root))
+    sem = get_semantic_ctx(load_config(root) if _cfg is None else _cfg)
     if sem is None:
         return {"calculados": 0, "modelo": None}
     t0 = time.perf_counter()
-    conn = connect(index_path(root))
+    own_conn = _conn is None
+    conn = connect(index_path(root)) if own_conn else _conn
     try:
-        n = _ensure_vectors(conn, sem)
+        n = _ensure_vectors(conn, sem, candidate_ids=_candidate_ids)
     except Exception as exc:  # un fallo del modelo no rompe el indexado: la consulta los calculara
         return {"calculados": 0, "modelo": sem["name"], "error": f"{type(exc).__name__}: {exc}"[:200]}
     finally:
-        conn.close()
+        if own_conn:
+            conn.close()
     return {"calculados": n, "modelo": sem["name"], "segundos": round(time.perf_counter() - t0, 1)}
 
 
@@ -1026,10 +1285,25 @@ def build_index(root: Path, force: bool = False, vectores: bool = False,
     """Indexa de forma incremental. `force` reconstruye todo dentro de una transaccion. Los vectores pendientes se
     calculan aqui (fuera del candado del indice) si se piden o si los modelos ya estan cargados en este proceso y
     algo cambio: asi la primera consulta no paga el arranque en frio."""
-    info = _build_index(root, force)
+    root_r = root.resolve()
+    conn_box: list = []
+    cfg_box: list = []
+    want_vec_pre = bool(vectores or _modelos_cargados())
+    info = _build_index(root_r, force, _keep_conn=conn_box if want_vec_pre else None, _cfg_out=cfg_box)
+    cand_ids = info.pop("_inserted_ids", None)
     con_vectores = bool(vectores or (info["updated_files"] and _modelos_cargados()))
-    if con_vectores or calibrar_conformal is True:
-        info["vectores"] = precalcular_vectores(root.resolve())
+    kept_conn = conn_box[0] if conn_box else None
+    try:
+        if con_vectores or calibrar_conformal is True:
+            info["vectores"] = precalcular_vectores(
+                root_r,
+                _candidate_ids=cand_ids if not force else None,
+                _conn=kept_conn,
+                _cfg=cfg_box[0] if cfg_box else None,
+            )
+    finally:
+        if kept_conn is not None:
+            kept_conn.close()
     activar_conf = calibrar_conformal if calibrar_conformal is not None else (
         os.environ.get("MEM_CONFORMAL") == "1" and bool(vectores)
     )
@@ -1044,27 +1318,65 @@ def build_index(root: Path, force: bool = False, vectores: bool = False,
     return info
 
 
-def _build_index(root: Path, force: bool = False) -> dict:
+def _index_al_dia_en_conn(conn: sqlite3.Connection, root: Path, cfg: dict) -> dict | None:
+    """Comprueba en una conexion ya abierta si el indice esta al dia (sin candado ni segunda apertura).
+    Devuelve el dict de info si 0 archivos cambiaron; None si hace falta reindexar o migrar."""
+    if conn.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION:
+        return None
+    sources, problems = _index_sources_con_stats(root, cfg)
+    known = {r[0]: (r[1], r[2]) for r in conn.execute("SELECT path, mtime_ns, size FROM files")}
+    if len(known) != len(sources):
+        return None
+    idx_md = root / "memoria" / "notas" / "MEMORY.md"
+    try:
+        md_st = idx_md.stat()
+        md_hash = f"{md_st.st_mtime_ns}:{md_st.st_size}"
+    except OSError:
+        md_hash = ""
+    row_md = conn.execute("SELECT value FROM meta WHERE key = 'memory_md'").fetchone()
+    if (row_md[0] if row_md else "") != md_hash:
+        return None
+    row_av = conn.execute("SELECT value FROM meta WHERE key = 'doc_avisos'").fetchone()
+    stored = json.loads(row_av[0]) if row_av else {}
+    avisos: dict = dict(stored.get("avisos") or {})
+    if avisos and _doc_libs_signature() != stored.get("libs", ""):
+        return None
+    for rel, _, _, mtime_ns, size in sources:
+        prev = known.get(rel)
+        if prev is None or prev[0] != mtime_ns or prev[1] != size:
+            return None
+    total = conn.execute("SELECT COUNT(*) FROM docs").fetchone()[0]
+    current = {rel for rel, _, _, _, _ in sources}
+    return {"updated_files": 0, "total_docs": total,
+            "problemas": problems + [avisos[r] for r in sorted(avisos) if r in current]}
+
+
+def _build_index(root: Path, force: bool = False, _keep_conn: list | None = None,
+                 _cfg_out: list | None = None) -> dict:
     root = root.resolve()
     cfg = load_config(root)
+    if _cfg_out is not None:
+        _cfg_out.append(cfg)
     db_p = index_path(root)
     with lock_for(root, "index", timeout=30):
         try:
-            return _build_index_once(root, cfg, db_p, force)
+            return _build_index_once(root, cfg, db_p, force, _keep_conn=_keep_conn)
         except sqlite3.DatabaseError:
             _reset_corrupt_index(db_p)
-            info = _build_index_once(root, cfg, db_p, force=True)
+            info = _build_index_once(root, cfg, db_p, force=True, _keep_conn=_keep_conn)
             info["reconstruido"] = True
             return info
 
 
-def _build_index_once(root: Path, cfg: dict, db_p: Path, force: bool = False) -> dict:
+def _build_index_once(root: Path, cfg: dict, db_p: Path, force: bool = False,
+                      _keep_conn: list | None = None) -> dict:
     conn = connect(db_p)
+    keep = False
     try:
         ensure_schema(conn)
-        sources, problems = index_sources(root, cfg)
+        sources, problems = _index_sources_con_stats(root, cfg)
         known = {r[0]: (r[1], r[2], r[3]) for r in conn.execute("SELECT path, mtime_ns, size, sha256 FROM files")}
-        current = {rel for rel, _, _ in sources}
+        current = {rel for rel, _, _, _, _ in sources}
         # Avisos de documentos (PDF escaneado, libreria ausente...) guardados para que se sigan viendo
         # aunque el archivo no se vuelva a leer. Si cambian las librerias instaladas, se reintentan.
         row = conn.execute("SELECT value FROM meta WHERE key = 'doc_avisos'").fetchone()
@@ -1074,19 +1386,19 @@ def _build_index_once(root: Path, cfg: dict, db_p: Path, force: bool = False) ->
         retry = set(avisos) if avisos and libs != stored.get("libs") else set()
         # Si cambia notas/MEMORY.md se releen las notas: su linea es la descripcion de las que no traen una.
         idx_md = root / "memoria" / "notas" / "MEMORY.md"
-        md_st = idx_md.stat() if idx_md.is_file() else None
-        md_hash = f"{md_st.st_mtime_ns}:{md_st.st_size}" if md_st else ""  # sin leerlo en cada consulta
+        try:
+            md_st = idx_md.stat()
+            md_hash = f"{md_st.st_mtime_ns}:{md_st.st_size}"
+        except OSError:
+            md_hash = ""  # sin leerlo en cada consulta
         row = conn.execute("SELECT value FROM meta WHERE key = 'memory_md'").fetchone()
         if (row[0] if row else "") != md_hash:
-            retry |= {rel for rel, _, kind in sources if kind == "nota"}
-        stats_cache = {}
+            retry |= {rel for rel, _, kind, _, _ in sources if kind == "nota"}
         todo = []
-        for rel, p, kind in sources:
-            st = p.stat()
-            stats_cache[rel] = (st.st_mtime_ns, st.st_size)
+        for rel, p, kind, mtime_ns, size in sources:
             prev = known.get(rel)
-            if force or rel in retry or prev is None or prev[0] != st.st_mtime_ns or prev[1] != st.st_size:
-                todo.append((rel, p, kind))
+            if force or rel in retry or prev is None or prev[0] != mtime_ns or prev[1] != size:
+                todo.append((rel, p, kind, mtime_ns, size))
         removed = [rel for rel in known if rel not in current]
 
         def with_avisos(probs: list[str]) -> list[str]:
@@ -1094,40 +1406,91 @@ def _build_index_once(root: Path, cfg: dict, db_p: Path, force: bool = False) ->
 
         if not todo and not removed and not force:
             total = conn.execute("SELECT COUNT(*) FROM docs").fetchone()[0]
+            if _keep_conn is not None:
+                _keep_conn.append(conn)
+                keep = True
             return {"updated_files": 0, "total_docs": total, "problemas": with_avisos(problems)}
         updated = 0
+        if force or len(todo) >= 32:
+            conn.execute("PRAGMA cache_size=-8192")
+        memory_desc = _memory_md_desc(root) if any(k == "nota" for _, _, k, _, _ in todo) else {}
+        fts_sync = True if force else _fts_rowid_sync_ok(conn)
+        removed_ids: set[str] = set()
+        inserted_ids: set[str] = set()
+        # Leer bytes + sha256 en paralelo fuera del candado de transaccion SQLite (suelta el GIL en Windows).
+        leidos = _leer_todo_paralelo(todo) if todo else []
         conn.execute("BEGIN IMMEDIATE")
         try:
             if force:
                 for t in ("docs", "docs_fts", "doc_paths", "doc_links", "files"):
                     conn.execute(f"DELETE FROM {t}")
+                conn.execute("INSERT OR REPLACE INTO meta VALUES ('fts_rowid_sync', '1')")
                 known = {}
                 avisos = {}
-            for rel, p, kind in todo:
-                data = p.read_bytes()
-                digest = sha256_bytes(data)
-                mtime_ns, size = stats_cache[rel]
-                prev = known.get(rel)
-                if prev is not None and prev[2] == digest and rel not in retry:
-                    conn.execute("UPDATE files SET mtime_ns = ?, size = ? WHERE path = ?", (mtime_ns, size, rel))
-                    continue
-                avisos.pop(rel, None)
-                if kind == "doc" and p.suffix.lower() != ".md":
-                    try:
-                        sections, aviso = _extract_doc_sections(p, data)
-                    except Exception as exc:  # documento corrupto o cifrado: se avisa, nunca rompe el indice
-                        sections, aviso = [], f"No se pudo leer {p.name}: {type(exc).__name__}: {exc}"[:300]
-                    if aviso:
-                        avisos[rel] = aviso
-                    docs = _docs_for_sections(rel, sections)
-                else:
-                    docs = _docs_for_file(root, rel, kind, decode_text(data))
-                _delete_file_docs(conn, rel)
-                _insert_docs(conn, rel, kind, docs)
-                conn.execute("INSERT OR REPLACE INTO files VALUES (?,?,?,?)", (rel, mtime_ns, size, digest))
-                updated += 1
+                known_ids: set[str] = set()
+                next_rowid = [1]
+                bulk_docs: list[tuple] = []
+                bulk_fts: list[tuple] = []
+                bulk_paths: list[tuple] = []
+                bulk_links: list[tuple] = []
+                bulk_files: list[tuple] = []
+                for (rel, p, kind, mtime_ns, size), (data, digest) in zip(todo, leidos):
+                    if kind == "doc" and p.suffix.lower() != ".md":
+                        try:
+                            sections, aviso = _extract_doc_sections(p, data)
+                        except Exception as exc:
+                            sections, aviso = [], f"No se pudo leer {p.name}: {type(exc).__name__}: {exc}"[:300]
+                        if aviso:
+                            avisos[rel] = aviso
+                        docs = _docs_for_sections(rel, sections)
+                    else:
+                        docs = _docs_for_file(root, rel, kind, decode_text(data), memory_desc=memory_desc)
+                    _preparar_lote_docs(rel, kind, docs, known_ids, next_rowid,
+                                        bulk_docs, bulk_fts, bulk_paths, bulk_links)
+                    bulk_files.append((rel, mtime_ns, size, digest))
+                    updated += 1
+                if bulk_docs:
+                    conn.executemany(
+                        "INSERT INTO docs (rowid, id, kind, file, ord, title, description, section, body, status, "
+                        "superseded_by, verified_commit, referenced_paths, confirmada, fuente, sem_hash, sem_ok, "
+                        "confianza, canal, capa) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        bulk_docs,
+                    )
+                if bulk_fts:
+                    conn.executemany(
+                        "INSERT INTO docs_fts (rowid, id, title, description, section, body) VALUES (?,?,?,?,?,?)",
+                        bulk_fts,
+                    )
+                if bulk_paths:
+                    conn.executemany("INSERT INTO doc_paths VALUES (?,?)", bulk_paths)
+                if bulk_links:
+                    conn.executemany("INSERT INTO doc_links VALUES (?,?,?)", bulk_links)
+                if bulk_files:
+                    conn.executemany("INSERT OR REPLACE INTO files VALUES (?,?,?,?)", bulk_files)
+            else:
+                for (rel, p, kind, mtime_ns, size), (data, digest) in zip(todo, leidos):
+                    prev = known.get(rel)
+                    if prev is not None and prev[2] == digest and rel not in retry:
+                        conn.execute("UPDATE files SET mtime_ns = ?, size = ? WHERE path = ?", (mtime_ns, size, rel))
+                        continue
+                    avisos.pop(rel, None)
+                    if kind == "doc" and p.suffix.lower() != ".md":
+                        try:
+                            sections, aviso = _extract_doc_sections(p, data)
+                        except Exception as exc:  # documento corrupto o cifrado: se avisa, nunca rompe el indice
+                            sections, aviso = [], f"No se pudo leer {p.name}: {type(exc).__name__}: {exc}"[:300]
+                        if aviso:
+                            avisos[rel] = aviso
+                        docs = _docs_for_sections(rel, sections)
+                    else:
+                        docs = _docs_for_file(root, rel, kind, decode_text(data), memory_desc=memory_desc)
+                    if prev is not None:
+                        removed_ids.update(_delete_file_docs(conn, rel, fts_by_rowid=fts_sync))
+                    _insert_docs(conn, rel, kind, docs, fts_by_rowid=fts_sync, out_ids=inserted_ids)
+                    conn.execute("INSERT OR REPLACE INTO files VALUES (?,?,?,?)", (rel, mtime_ns, size, digest))
+                    updated += 1
             for rel in removed:
-                _delete_file_docs(conn, rel)
+                removed_ids.update(_delete_file_docs(conn, rel, fts_by_rowid=fts_sync))
                 conn.execute("DELETE FROM files WHERE path = ?", (rel,))
                 avisos.pop(rel, None)
                 updated += 1
@@ -1138,7 +1501,14 @@ def _build_index_once(root: Path, cfg: dict, db_p: Path, force: bool = False) ->
                              (json.dumps({"libs": libs, "avisos": avisos}, ensure_ascii=False),))
             if updated or force:
                 _aplicar_sustituye(conn)
-                conn.execute("DELETE FROM docs_vec WHERE id NOT IN (SELECT id FROM docs)")
+                if force:
+                    conn.execute("DELETE FROM docs_vec WHERE id NOT IN (SELECT id FROM docs)")
+                else:
+                    orphans = list(removed_ids - inserted_ids)
+                    for i in range(0, len(orphans), 500):
+                        chunk = orphans[i:i + 500]
+                        marks = ",".join("?" * len(chunk))
+                        conn.execute(f"DELETE FROM docs_vec WHERE id IN ({marks})", chunk)
                 conn.execute(
                     "UPDATE meta SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT) WHERE key = 'generation'"
                 )
@@ -1147,9 +1517,16 @@ def _build_index_once(root: Path, cfg: dict, db_p: Path, force: bool = False) ->
             conn.execute("ROLLBACK")
             raise
         total = conn.execute("SELECT COUNT(*) FROM docs").fetchone()[0]
-        return {"updated_files": updated, "total_docs": total, "problemas": with_avisos(problems)}
+        res_info: dict = {"updated_files": updated, "total_docs": total, "problemas": with_avisos(problems)}
+        if not force and updated and 0 < len(inserted_ids) <= 200:
+            res_info["_inserted_ids"] = sorted(inserted_ids)
+        if _keep_conn is not None:
+            _keep_conn.append(conn)
+            keep = True
+        return res_info
     finally:
-        conn.close()
+        if not keep:
+            conn.close()
 
 
 def index_verified(conn: sqlite3.Connection, root: Path, changed: list[tuple], removed: list[str],

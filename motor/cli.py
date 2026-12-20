@@ -69,8 +69,184 @@ def _print_post_tool_context(text: str) -> None:
     print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": text}}))
 
 
+class _FastArgs:
+    __slots__ = ("root", "cmd", "query", "id", "path", "limit", "max_chars", "json", "alt",
+                 "include_overturned", "idle", "stop", "solo_avisos",
+                 "title", "decision", "discarded", "why", "paths", "old_id", "responde_a",
+                 "autor", "agente", "modelo", "canal", "confianza")
+
+    def __init__(self, **kw):
+        for k in self.__slots__:
+            setattr(self, k, kw.get(k))
+
+
+def _fast_parse_cli(argv: list[str]) -> _FastArgs | None:
+    """Camino rapido sin importar argparse ni _colorize para los subcomandos mas frecuentes."""
+    if not argv or "-h" in argv or "--help" in argv:
+        return None
+    i = 0
+    root_arg = None
+    if argv[0] == "--root" and len(argv) >= 3:
+        root_arg = Path(argv[1])
+        i = 2
+    elif argv[0].startswith("--root="):
+        root_arg = Path(argv[0][7:])
+        i = 1
+    if i >= len(argv):
+        return None
+    cmd = argv[i]
+    rest = argv[i + 1:]
+    if cmd == "_semantic-worker":
+        idle = _WORKER_IDLE_DEFAULT
+        stop = False
+        j = 0
+        while j < len(rest):
+            tok = rest[j]
+            if tok == "--stop":
+                stop = True
+                j += 1
+            elif tok == "--idle" and j + 1 < len(rest):
+                try:
+                    idle = float(rest[j + 1])
+                except ValueError:
+                    return None
+                j += 2
+            else:
+                return None
+        return _FastArgs(root=root_arg, cmd=cmd, idle=idle, stop=stop)
+    if cmd == "arranque":
+        solo_avisos = False
+        as_json = False
+        for tok in rest:
+            if tok == "--solo-avisos":
+                solo_avisos = True
+            elif tok == "--json":
+                as_json = True
+            else:
+                return None
+        return _FastArgs(root=root_arg, cmd=cmd, solo_avisos=solo_avisos, json=as_json)
+    if cmd == "session-start":
+        if rest:
+            return None
+        return _FastArgs(root=root_arg, cmd=cmd)
+    if cmd in ("decide", "supersede"):
+        old_id = ""
+        j = 0
+        if cmd == "supersede":
+            if not rest or rest[0].startswith("-"):
+                return None
+            old_id = rest[0]
+            j = 1
+        vals = {"title": "", "decision": "", "discarded": "", "why": "", "responde_a": "",
+                "autor": "", "agente": "", "modelo": "", "canal": "", "confianza": ""}
+        paths: list[str] = []
+        opt_map = {"--title": "title", "--decision": "decision", "--discarded": "discarded",
+                   "--why": "why", "--responde-a": "responde_a", "--autor": "autor",
+                   "--agente": "agente", "--modelo": "modelo", "--canal": "canal", "--confianza": "confianza"}
+        while j < len(rest):
+            tok = rest[j]
+            if tok in opt_map and j + 1 < len(rest):
+                vals[opt_map[tok]] = rest[j + 1]
+                j += 2
+            elif tok == "--paths":
+                j += 1
+                while j < len(rest) and not rest[j].startswith("-"):
+                    paths.append(rest[j])
+                    j += 1
+            else:
+                return None
+        if not vals["title"] or not vals["decision"]:
+            return None
+        if vals["canal"] and vals["canal"] not in PROCEDENCIA_CANALES:
+            return None
+        if vals["confianza"] and vals["confianza"] not in PROCEDENCIA_CONFIANZAS:
+            return None
+        return _FastArgs(root=root_arg, cmd=cmd, old_id=old_id, paths=paths, **vals)
+    if cmd not in ("ask", "search", "for-file", "expand"):
+        return None
+    pos: list[str] = []
+    limit = 3 if cmd == "ask" else 5
+    max_chars = ASK_MAX_CHARS if cmd == "ask" else 0
+    as_json = False
+    inc_over = False
+    alts: list[str] = []
+    q_opt = ""
+    j = 0
+    while j < len(rest):
+        tok = rest[j]
+        if tok == "--json" and cmd != "expand":
+            as_json = True
+            j += 1
+        elif tok == "--include-overturned" and cmd in ("search", "for-file"):
+            inc_over = True
+            j += 1
+        elif tok == "--limit" and cmd != "expand" and j + 1 < len(rest):
+            try:
+                limit = int(rest[j + 1])
+            except ValueError:
+                return None
+            j += 2
+        elif tok == "--max-chars" and cmd in ("ask", "expand") and j + 1 < len(rest):
+            try:
+                max_chars = int(rest[j + 1])
+            except ValueError:
+                return None
+            j += 2
+        elif tok == "--alt" and cmd == "ask" and j + 1 < len(rest):
+            alts.append(rest[j + 1])
+            j += 2
+        elif tok == "--query" and cmd == "expand" and j + 1 < len(rest):
+            q_opt = rest[j + 1]
+            j += 2
+        elif tok.startswith("-"):
+            return None
+        else:
+            pos.append(tok)
+            j += 1
+    if len(pos) != 1:
+        return None
+    if cmd in ("ask", "search"):
+        return _FastArgs(root=root_arg, cmd=cmd, query=pos[0], limit=limit, max_chars=max_chars,
+                         json=as_json, alt=alts, include_overturned=inc_over)
+    if cmd == "for-file":
+        return _FastArgs(root=root_arg, cmd=cmd, path=pos[0], limit=limit, json=as_json,
+                         include_overturned=inc_over)
+    return _FastArgs(root=root_arg, cmd=cmd, id=pos[0], query=q_opt, max_chars=max_chars)
+
+
 def main() -> None:
-    parser = argparse.ArgumentParser(description=f"Motor de memoria certeza {MOTOR_VERSION}")
+    fast = _fast_parse_cli(sys.argv[1:])
+    if fast is not None:
+        _fijar_raiz_worker(find_project_root(fast.root) if fast.root else None)
+        if fast.cmd == "_semantic-worker":
+            if fast.stop:
+                stopped = _stop_semantic_worker()
+                print("Worker semantico detenido." if stopped else "No habia worker semantico activo.")
+            else:
+                _run_semantic_worker(idle_s=fast.idle)
+            return
+        root = find_project_root(fast.root)
+        if fast.cmd == "session-start":
+            try:
+                _cmd_hook(root, fast.cmd)
+            except Exception as exc:
+                print(f"AVISO MEMORIA: el hook {fast.cmd} fallo ({type(exc).__name__}: {exc}).")
+            sys.exit(0)
+        try:
+            handled = False
+            if fast.cmd in ("ask", "search", "expand") and capa_config(root):
+                fn = {"ask": _capa_manejar_ask, "search": _capa_manejar_search, "expand": _capa_manejar_expand}[fast.cmd]
+                handled = bool(fn(root, fast))
+            if not handled:
+                _dispatch(root, fast)
+        except (DecisionError, CodificacionError, FileNotFoundError, PermissionError, TimeoutError) as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            sys.exit(2)
+        return
+    import argparse
+
+    kw_ap = {"color": False} if sys.version_info >= (3, 14) else {}
+    parser = argparse.ArgumentParser(description=f"Motor de memoria certeza {MOTOR_VERSION}", **kw_ap)
     parser.add_argument("--root", type=Path, default=None)
     sub = parser.add_subparsers(dest="cmd", required=True)
     p_idx = sub.add_parser("index")

@@ -5,6 +5,8 @@ LOG_MAX_BYTES = 1024 * 1024
 
 
 def _query_hash(query: str) -> str:
+    import hashlib
+
     return hashlib.sha256(" ".join(fold(query).split()).encode("utf-8")).hexdigest()[:12]
 
 

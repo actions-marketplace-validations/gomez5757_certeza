@@ -1,8 +1,8 @@
 # ---------------------------------------------------------------------
 # ask: pasaje completo del mejor resultado
 # ---------------------------------------------------------------------
-_SENT_SPLIT = re.compile(r"(?<=[.!?;])\s+(?=[\"'(¿¡A-ZÁÉÍÓÚÑ0-9])")
-_UNIT_AFTER_NUM = re.compile(r"^[%€$]|^(eur|euros?|usd|kg|g|km|m|h|horas?|min|dias?|días|meses|años|anos|kb|mb|gb|ms|s)\b", re.I)
+_SENT_SPLIT = _lre(r"(?<=[.!?;])\s+(?=[\"'(¿¡A-ZÁÉÍÓÚÑ0-9])")
+_UNIT_AFTER_NUM = _lre(r"^[%€$]|^(eur|euros?|usd|kg|g|km|m|h|horas?|min|dias?|días|meses|años|anos|kb|mb|gb|ms|s)\b", re.I)
 
 
 def _query_terms(tokens: list[str], syn: dict[str, set[str]]) -> set[str]:
@@ -97,6 +97,9 @@ def term_weights(ctx: Ctx, terms: set[str]) -> dict[str, float]:
 
 
 _DEC_LINE_BONUS = (("decision:", 0.5), ("descartado:", -0.5))  # la decision es la respuesta; lo descartado, no
+_PIDE_PORQUE_RE = _lre(r"\b(?:por que|porque|motivo|razon(?:es)?|why|reason|cause)\b")
+_SUSTITUYE_DEC_RE = _lre(r"(?i)\.\s*(?:sustituye|reemplaza|replaces|supersedes)\s+(?:a\b|the\b).*$")
+_PIDE_HISTORICO_RE = _lre(r"\b(?:antes|anterior\w*|sustituy\w*|reemplaz\w*|previo\w*|antigu\w*|before|previous|former|replaced|old)\b")
 
 
 def pares_numero(query: str) -> list[tuple[str, set[str]]]:
@@ -125,7 +128,7 @@ def _tiene_par(texto_fold: str, pares: list[tuple[str, set[str]]]) -> bool:
 
 
 # Titulo de seccion con un dato propio: version, fecha o codigo ("2.6.3 · 25 de septiembre", "BRZ-1423").
-_DATO_TITULO = re.compile(r"\d+\.\d+(?:\.\d+)*|\d{4}-\d{2}-\d{2}|\b\d{1,2} de [a-z]+(?: de \d{4})?|[^\W\d_]+[-_]?\d+")
+_DATO_TITULO = _lre(r"\d+\.\d+(?:\.\d+)*|\d{4}-\d{2}-\d{2}|\b\d{1,2} de [a-z]+(?: de \d{4})?|[^\W\d_]+[-_]?\d+")
 
 
 _QV_CACHE: dict = {}
@@ -176,7 +179,7 @@ def _partir_fila(cabecera: str, fila: str, max_chars: int) -> list[tuple[str, st
     return [(_md_fila([cols[k] for k in [0] + g]), _md_fila([vals[k] for k in [0] + g])) for g in grupos]
 
 
-_PAR_RE = re.compile(r"^\s*([^:;|]{1,40}):\s*(.*?)\s*$")
+_PAR_RE = _lre(r"^\s*([^:;|]{1,40}):\s*(.*?)\s*$")
 
 
 def _pares(linea: str) -> list[tuple[str, str]] | None:
@@ -213,7 +216,7 @@ def _par_pedido_vacio(linea: str, terms: set[str]) -> bool:
 
 
 # Preguntas que piden varios hechos de una tabla: lista, todos, cuantos, cuales o "que" + plural.
-_LISTADO_RE = re.compile(r"\b(?:lista\w*|enumera\w*|relacion de|tod[oa]s|cuant[oa]s|cuales|list|all|every|how many|"
+_LISTADO_RE = _lre(r"\b(?:lista\w*|enumera\w*|relacion de|tod[oa]s|cuant[oa]s|cuales|list|all|every|how many|"
                          r"which \w+s|what \w+s|que [^\W\d_]{3,}s)\b")
 
 
@@ -222,11 +225,11 @@ def pide_listado(query: str) -> bool:
 
 
 # Condicion numerica de un listado: "superan los 1.200 TEU", "por debajo de 10 metros", "more than 50".
-_COND_RE = re.compile(r"\b(?P<op>superan?|supera|mas de|por encima de|mayor(?:es)? (?:de|que)|exceed\w*|over|more than|"
+_COND_RE = _lre(r"\b(?P<op>superan?|supera|mas de|por encima de|mayor(?:es)? (?:de|que)|exceed\w*|over|more than|"
                       r"above|greater than|por debajo de|menos de|inferior(?:es)? a|below|under|less than)\s+"
                       r"(?:(?:los|las|el|la|a|de|the)\s+)?(?P<n>\d{1,3}(?:\.\d{3})+|\d+(?:,\d+)?)\s*(?P<u>[^\W\d_]+)?")
 _MENOR = ("por debajo", "menos", "inferior", "below", "under", "less")
-_NUM_CELDA = re.compile(r"(?<![\d.,-])(\d{1,3}(?:\.\d{3})+|\d+(?:,\d+)?)(?![\d-])")
+_NUM_CELDA = _lre(r"(?<![\d.,-])(\d{1,3}(?:\.\d{3})+|\d+(?:,\d+)?)(?![\d-])")
 _SI = frozenset({"si", "yes", "x", "✓", "✔"})
 _NO = frozenset({"no", "-", "", "—", "–"})
 
@@ -309,7 +312,7 @@ def _en_foco(unidad: str, foco_f: str) -> bool:
 def _foco_reranker(ctx: Ctx, c: dict, query: str, terms: set[str]) -> str:
     """Trozo de la seccion que el reranker prefiere para la consulta ("" si cabe en un trozo o no hay reranker).
     Compara el trozo ya puntuado con los de mayor similitud y el de mas terminos, hasta FOCO_BUDGET."""
-    if "rer_text" not in c:
+    if "rer_text" not in c or c.get("kind") == "decision":
         return ""
     rer = get_reranker_ctx(ctx.cfg)
     if rer is None:
@@ -328,8 +331,15 @@ def _foco_reranker(ctx: Ctx, c: dict, query: str, terms: set[str]) -> str:
         por_sim = sorted(range(len(sims)), key=lambda k: -sims[k])[:FOCO_BUDGET - 1] if len(sims) == len(textos) else []
         elegidos = list(dict.fromkeys(por_sim + [lex]))
     notas: dict[int, float] = {}
-    if c["rer_text"] in textos:
-        notas[textos.index(c["rer_text"])] = c["score_sem"]
+    k0 = textos.index(c["rer_text"]) if c["rer_text"] in textos else -1
+    if k0 >= 0:
+        notas[k0] = c["score_sem"]
+        # Si el trozo ya puntuado lidera en similitud densa y en terminos lexicos, no hace falta re-puntuar
+        # el resto de trozos con el cross-encoder (ahorra ~2 llamadas ONNX por consulta ganadora).
+        if len(sims) == len(textos) and c["score_sem"] >= rer["mid"]:
+            hits_t = [_unit_hits(t, terms) for t in textos]
+            h0, s0 = hits_t[k0], sims[k0]
+            elegidos = [k for k in elegidos if k == k0 or hits_t[k] > h0 or sims[k] >= s0 - 0.03]
     pend = [k for k in elegidos if k not in notas]
     if pend:
         try:
@@ -373,6 +383,9 @@ def extract_passage(body: str, desc: str, terms: set[str], max_chars: int = ASK_
         line = re.sub(r"^#+\s*", "", line)
         if not line or not WORD_RE.search(re.sub(r"^[^:]{1,30}:", "", line)):
             continue  # vacia o solo una etiqueta ("Descartado:")
+        if (DEC_SIN_SUSTITUIDO_ON and fold(line).startswith("decision:")
+                and not (query and _PIDE_HISTORICO_RE.search(fold(query)))):
+            line = _SUSTITUYE_DEC_RE.sub(".", line)
         if cab and len(cab) + 1 + len(line) > max_chars:
             # Fila de tabla que no cabe junto a su cabecera: por grupos de columnas, cada uno con su parte de la
             # cabecera (sin los nombres de columna la fila no se entiende).
@@ -434,6 +447,22 @@ def extract_passage(body: str, desc: str, terms: set[str], max_chars: int = ASK_
         hits.append(round(h, 6))
     best_hits = max(hits)
     tied = [i for i, h in enumerate(hits) if h == best_hits]
+    # En parafrasis/bilingue sin solape lexico (best_hits <= 0.25, cubre el +0.2 de "Decision:"),
+    # priorizar las lineas que realmente traen el tipo/subtipo de dato pedido.
+    if CONSENSO_PARAFRASIS_ON and query and best_hits <= 0.25 and len(units) > 1:
+        sub_q = subtipo_pedido(query)
+        tipo_q = tipo_pedido(query)
+        qf_p = fold(query)
+        if not tipo_q and any(k in qf_p for k in ("fraction", "share", "percent", "porcentaje", "deductible", "franquicia")):
+            tipo_q = "cifra"
+        if sub_q:
+            con_sub = [i for i, u in enumerate(units) if hits[i] > -1e9 and cumple_subtipo(u, sub_q)]
+            if con_sub:
+                tied = con_sub
+        elif tipo_q:
+            con_t = [i for i, u in enumerate(units) if hits[i] > -1e9 and cumple_tipo(u, tipo_q)]
+            if con_t:
+                tied = con_t
     best = tied[0]
     if (len(tied) > 1 and sem is not None and query
             and not ((solo_titulo or ficha_exacta) and len(tied) == len(units))):
@@ -493,8 +522,17 @@ def extract_passage(body: str, desc: str, terms: set[str], max_chars: int = ASK_
         while j < len(units) and len(text) + 1 + len(units[j]) <= max_chars:
             text = f"{text} {units[j]}"
             j += 1
-    elif len(text) < 70 and best + 1 < len(units) and len(text) + 1 + len(units[best + 1]) <= max_chars:
+    elif ((len(text) < 70 or (CONSENSO_PARAFRASIS_ON and best_hits <= 0.25 and not solo_foco and not ventana))
+          and best + 1 < len(units) and len(text) + 1 + len(units[best + 1]) <= max_chars):
         text = f"{text} {units[best + 1]}"
+    if (DEC_PORQUE_ON and query and not solo_foco and not ventana
+            and fold(text).startswith("decision:") and _PIDE_PORQUE_RE.search(fold(query))):
+        pq = next((u for u in units if fold(u).startswith(("por que:", "motivo:", "razon:"))), "")
+        if pq and pq not in text:
+            if len(text) + 1 + len(pq) <= max(max_chars, ASK_HARD_CAP if max_chars > CITA_MAX_CHARS else max_chars):
+                text = f"{text} {pq}"
+            elif max_chars <= CITA_MAX_CHARS:
+                text = pq
     if ventana and not filas and not solo_titulo and best not in headers:
         cab = cab_of.get(best, "")
         cerca = [j for j in (range(len(units)) if dentro else (best - 1, best + 1))
@@ -619,6 +657,9 @@ _INTERROGATIVOS = frozenset({
 })
 
 
+_URL_MAIL_RE = _lre(r"\S+@\S+|https?://\S+|\bwww\.\S+")
+
+
 def _es_entidad(ctx: Ctx, tok: str, minimo: int = 2) -> bool:
     """Nombre propio del corpus: escrito con mayuscula en mitad de frase al menos `minimo` veces y nunca en minuscula."""
     if len(tok) < 3 or any(ch.isdigit() for ch in tok) or fold(tok) in _INTERROGATIVOS:
@@ -629,20 +670,24 @@ def _es_entidad(ctx: Ctx, tok: str, minimo: int = 2) -> bool:
     except sqlite3.OperationalError:
         return False
     rx = re.compile(r"(^|[^\w])(" + re.escape(fold(tok)) + r")(?!\w)", re.I | re.M)
-    cap = low = ini = 0
+    cap = ini = 0
     for row in rows:
-        text = strip_accents(" ".join(x or "" for x in row))  # sin acentos pero conservando mayusculas
-        text = re.sub(r"\S+@\S+|https?://\S+|\bwww\.\S+", " ", text)  # correos y webs van siempre en minuscula
+        text = strip_accents(" ".join(x for x in row if x))  # sin acentos pero conservando mayusculas
+        if "@" in text or "://" in text or "www." in text:
+            text = _URL_MAIL_RE.sub(" ", text)  # correos y webs van siempre en minuscula
         for mt in rx.finditer(text):
-            before = text[:mt.start(2)].rstrip(" \t\"'«(*-")
             if mt.group(2)[0].islower():
-                low += 1
-            elif not before or before[-1] in ".:!?¿¡\n#" or text[mt.start(2) - 1:mt.start(2)] == "\n":
+                return False  # una sola aparicion en minuscula ya descarta que sea nombre propio
+            pos = mt.start(2)
+            j = pos - 1
+            while j >= 0 and text[j] in " \t\"'«(*-":
+                j -= 1
+            if j < 0 or text[j] in ".:!?¿¡\n#" or (pos > 0 and text[pos - 1] == "\n"):
                 ini += 1  # inicio de frase o de linea: ahi la mayuscula no dice nada por si sola
             else:
                 cap += 1
     # minimo 1: el usuario ya la escribio con mayuscula; basta que el corpus nunca la escriba en minuscula.
-    return low == 0 and (cap >= minimo if minimo > 1 else cap + ini >= 1)
+    return cap >= minimo if minimo > 1 else cap + ini >= 1
 
 
 # En ingles los meses y los dias van con mayuscula; en espanol no, y "Abril" o "Mayo" pueden ser un nombre.
@@ -753,12 +798,12 @@ def _apellidos(query: str, ents: list[str]) -> set[str]:
 # "when" solo al principio o tras desde/hasta/para: en mitad de la frase suelen ser conjuncion ("que hago cuando...").
 # Primero las palabras interrogativas y despues los sustantivos: "desde cuando vale la tarifa" pide una fecha.
 _PIDE_TIPO = (
-    ("version", re.compile(r"\b(?:que|cual|which|what)\s+(?:version|release)\b")),
-    ("fecha", re.compile(r"(?:^|[¿¡]|\b(?:desde|hasta|para|since|until)\s)\s*(?:cuando|when)\b|"
+    ("version", _lre(r"\b(?:que|cual|which|what)\s+(?:version|release)\b")),
+    ("fecha", _lre(r"(?:^|[¿¡]|\b(?:desde|hasta|para|since|until)\s)\s*(?:cuando|when)\b|"
                          r"\b(?:que|what)\s+(?:dia|hora|mes|ano|day|time|month|year)\b")),
-    ("cifra", re.compile(r"\bcuant[oa]s?\b(?!\s+(?:a|antes|mas|menos)\b)|\bhow (?:much|many)\b")),
-    ("fecha", re.compile(r"\b(?:fecha|date)\b")),
-    ("cifra", re.compile(r"\b(?:importe|precio|coste|costo|cuesta|cuestan|tarifa|price|cost|costs|amount|fee)\b")),
+    ("cifra", _lre(r"\bcuant[oa]s?\b(?!\s+(?:a|antes|mas|menos)\b)|\bhow (?:much|many)\b")),
+    ("fecha", _lre(r"\b(?:fecha|date)\b")),
+    ("cifra", _lre(r"\b(?:importe|precio|coste|costo|cuesta|cuestan|tarifa|price|cost|costs|amount|fee)\b")),
 )
 _NUM_EN = {"one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve",
            "twenty", "hundred", "thousand", "dozen", "half"}
@@ -778,33 +823,90 @@ def tipo_pedido(query: str) -> str:
 # Premisa desmentida: la consulta da por hecho algo (sin negarlo ella misma) y la frase del pasaje que habla de eso
 # dice que no existe, se quito o ya no se hace. Marcas fijadas el 2026-12-09 solo con las baterias de desarrollo:
 # "nunca" se retiro porque alli limita reglas ("nunca mas de 48 h") y no niega que algo exista.
-_DESMIENTE_RE = re.compile(
+_DESMIENTE_RE = _lre(
     r"\b(?:no hay|ya no|no se (?:usa|hace|ofrece|imprime|traduce|cobra)|se elimin\w*|eliminad\w*|se quit\w*|"
     r"suprimid\w*|se suprim\w*|dej\w+ de|no existe\w*|cancelad\w*|se cancel\w*|no longer|removed|discontinued|"
     r"there is no|no (?:es|esta|son|estan) (?:disponible|vigente)\w*)\b")
 # Fase B (2026-12-10, desarrollo): el servicio existe pero no funciona ("la ruta no sale los sabados"). Solo
 # desmiente si la consulta usa ese mismo verbo: "a que hora abre ... y no sale ninguna ruta" no niega que abra.
-_DESMIENTE_VERBO_RE = re.compile(r"\b(?:no|(?:does|do) not)\s+(sale|salen|abre|abren|funciona|funcionan|circula|"
+_DESMIENTE_VERBO_RE = _lre(r"\b(?:no|(?:does|do) not)\s+(sale|salen|abre|abren|funciona|funcionan|circula|"
                                  r"circulan|opera|operan|atiende|atienden|run|runs|open|opens|operate|operates)\b")
-_CONSULTA_NIEGA_RE = re.compile(r"\b(?:no|ya no|nunca|sin|dej\w+ de|elimin\w*|quit\w*|not|no longer|never)\b")
+_CONSULTA_NIEGA_RE = _lre(r"\b(?:no|ya no|nunca|sin|dej\w+ de|elimin\w*|quit\w*|not|no longer|never)\b")
 # Ola 3 (idea 3): "sin" no niega ("el modo sin conexion" es un nombre), y "se retira" o "aplazado" desmienten.
-_CONSULTA_NIEGA_V2_RE = re.compile(r"\b(?:no|ya no|nunca|dej\w+ de|elimin\w*|quit\w*|retir\w*|aplaz\w*|not|no longer|"
+_CONSULTA_NIEGA_V2_RE = _lre(r"\b(?:no|ya no|nunca|dej\w+ de|elimin\w*|quit\w*|retir\w*|aplaz\w*|not|no longer|"
                                    r"never)\b")
-_DESMIENTE_V2_RE = re.compile(r"\b(?:se retir\w*|retirad[oa]s?|se aplaz\w*|aplazad[oa]s?)\b")
-_FRASE_RE = re.compile(r"(?<=[.!?;:|])\s+")
+_DESMIENTE_V2_RE = _lre(r"\b(?:se retir\w*|retirad[oa]s?|se aplaz\w*|aplazad[oa]s?)\b")
+# Ola 5 (PREMISA_V3_ON): "no tiene", "prohibido", "carece de" tambien desmienten una premisa positiva;
+# y una pregunta con premisa negativa ("¿Por que se elimino/suspendio/dejo de/denego X?") queda desmentida
+# si el pasaje afirma que X se mantiene, sigue, se celebro o fue concedida/aprobada.
+_DESMIENTE_V3_RE = _lre(
+    r"\b(?:no tiene\w*|prohibid[oa]s?|vetad[oa]s?|carece\w* de|no cuenta con|"
+    r"prohibited|forbidden|banned|does not have|has no)\b")
+_PREMISA_NEG_Q_RE = _lre(
+    r"\b(?:por que|porque|cuando|why|when)\b.*\b(?:"
+    r"elimin\w*|suprim\w*|suspend\w*|cancel\w*|retir\w*|dej\w+ de|deneg\w*|rechaz\w*|cerr\w*|prohib\w*|quit\w*|"
+    r"removed|cancelled|canceled|stopped|denied|banned|closed|discontinued)\b")
+_AFIRMA_V3_RE = _lre(
+    r"\b(?:se mantiene\w*|sigue\w*|se sigue\w*|rechaz\w* (?:retirar|quitar|eliminar|suprimir|cancelar)|"
+    r"se celebr\w* con normalidad|se celebr\w*|concedid[oa]s?|aprobad[oa]s?|continua\w*|permanece\w*|"
+    r"remains|continues|was granted|was approved|was held|still (?:produces|runs|operates|makes|keeps))\b")
+_ANTONIMOS_V3 = (("activad", "desactivad"), ("habilitad", "deshabilitad"))
+_PREMISA_WH_RE = _lre(r"\b(?:por que|porque|como|cuando|donde|quien(?:es)?|cuant[oa]s?|que|cual(?:es)?|why|how|when|where|who|what|which)\b")
+_SIN_EXCLUSION_RE = _lre(r"\bsin\s+([^\W\d_]{4,})")
+_FRASE_RE = _lre(r"(?<=[.!?;:|])\s+")
 
 
 def premisa_desmentida(query: str, passage: str) -> str:
     """Frase del pasaje que niega lo que la consulta da por hecho (comparte con ella una palabra), o ""."""
-    if not passage or (_CONSULTA_NIEGA_V2_RE if PREMISA_V2_ON else _CONSULTA_NIEGA_RE).search(fold(query)):
+    if not passage:
         return ""
-    toks = tokenize_query(query)
-    raices_q = {_stem(w) for w in WORD_RE.findall(fold(query))}
-    for frase in _FRASE_RE.split(fold(passage)):
-        niega = (_DESMIENTE_RE.search(frase) or (PREMISA_V2_ON and _DESMIENTE_V2_RE.search(frase))
-                 or any(_stem(m.group(1)) in raices_q for m in _DESMIENTE_VERBO_RE.finditer(frase)))
-        if niega and any(_unit_hits(frase, _query_terms([t], {})) for t in toks):
-            return frase.strip()
+    qf = fold(query)
+    pf = fold(passage)
+    # Premisa negativa en la pregunta ("¿Por que se elimino/suspendio/denego X?") desmentida por afirmacion en el pasaje.
+    if PREMISA_V3_ON and _PREMISA_NEG_Q_RE.search(qf):
+        if _AFIRMA_V3_RE.search(pf):
+            toks = tokenize_query(query)
+            for frase in _FRASE_RE.split(pf):
+                if _AFIRMA_V3_RE.search(frase) and any(_unit_hits(frase, _query_terms([t], {})) for t in toks):
+                    return frase.strip()
+        return ""
+    if any(k in qf for k in ("no", "nunca", "sin", "dej", "elimin", "quit", "retir", "aplaz", "never")):
+        if (_CONSULTA_NIEGA_V2_RE if PREMISA_V2_ON else _CONSULTA_NIEGA_RE).search(qf):
+            return ""
+    if any(k in pf for k in ("no ", "elimin", "quit", "suprim", "dej", "cancel", "remov", "discontin",
+                             "retir", "aplaz", "prohib", "vetad", "carec", "forbid", "banned", "has no",
+                             "desactiv", "deshabilit", "sin ")):
+        toks = tokenize_query(query)
+        raices_q = {_stem(w) for w in WORD_RE.findall(qf)}
+        sin_q = {_stem(m.group(1)) for m in re.finditer(r"\bsin\s+([^\W\d_]{3,})", qf)}
+        q_sin_alt = (" o " not in qf and not re.search(r"\bsi\s+(?:esta|sigue|es)\b", qf)
+                     and bool(_PREMISA_WH_RE.search(qf)))
+        toks_raices = {_stem(fold(t)) for t in toks if len(fold(t)) >= 4 and fold(t) not in _INTERROGATIVOS}
+        for frase in _FRASE_RE.split(pf):
+            m_v3 = _DESMIENTE_V3_RE.search(frase) if PREMISA_V3_ON else None
+            if m_v3 and sin_q:
+                # Si la consulta ya dice "sin <X>" ("limpiezas sin copago"), "no tiene(n) <X>" la confirma.
+                cola_v3 = frase[m_v3.end():m_v3.end() + 40]
+                if any(_stem(w) in sin_q for w in WORD_RE.findall(cola_v3)[:4]):
+                    m_v3 = None
+            ant_v3 = False
+            if PREMISA_V3_ON and q_sin_alt:
+                for pos_a, neg_b in _ANTONIMOS_V3:
+                    if re.search(rf"\b{pos_a}\w*", qf) and re.search(rf"(?<!no )\b{neg_b}\w*", frase):
+                        ant_v3 = True
+                        break
+            sin_excl_v3 = False
+            if PREMISA_V3_ON and not sin_q and "sin " in frase:
+                for ms in _SIN_EXCLUSION_RE.finditer(frase):
+                    if _stem(ms.group(1)) in toks_raices:
+                        sin_excl_v3 = True
+                        break
+            niega = (_DESMIENTE_RE.search(frase)
+                     or (PREMISA_V2_ON and _DESMIENTE_V2_RE.search(frase))
+                     or bool(m_v3) or ant_v3 or sin_excl_v3
+                     or any(_stem(m.group(1)) in raices_q for m in _DESMIENTE_VERBO_RE.finditer(frase)))
+            if niega and any(_unit_hits(frase, _query_terms([t], {})) for t in toks):
+                return frase.strip()
     return _par_contradicho(query, passage)
 
 
@@ -842,17 +944,23 @@ def cumple_tipo(texto: str, tipo: str) -> bool:
 # hora de reloj y "cuanto cuesta" un importe. Un pasaje con otra cifra ("24 pares", "13:30 del 23") no contesta, ni
 # siquiera con nota alta del reranker: se prueba otra seccion aceptada y, si ninguna lo trae, no se responde.
 _PIDE_SUBTIPO = (
-    ("hora", re.compile(r"\bque hora\b|\bwhat time\b")),
-    ("importe", re.compile(r"\bcuant[oa]s? (?:cuesta\w*|cobra\w*|vale\w*|se paga\w*|paga\w*)\b|"
+    ("hora", _lre(r"\bque hora\b|\bwhat time\b")),
+    ("importe", _lre(r"\bcuant[oa]s? (?:cuesta\w*|cobra\w*|vale\w*|se paga\w*|paga\w*)\b|"
                            r"\b(?:precio|importe|tarifa|coste|costo|price|cost|fee)s?\b|\bhow much (?:does|do|is|are)\b")),
 )
+_IMPORTE_V3 = _lre(
+    r"\bcuant[oa]s? (?:cost[oa]\w*|cobr[oa]\w*|val[io]\w*|se pag[ao]\w*|pag[ao]\w*|encarec\w*|gast[ao]\w*|abon[ao]\w*)\b"
+    r"|\bhow much (?:cheaper|more|less|did|was|were)\b")
+_PIDE_PUNTUACION = _lre(r"\b(?:puntuacion|calificacion|score|rating)\b")
 _NUM_RELOJ = "una|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|doce"
 _CUMPLE_SUBTIPO = {
-    "hora": re.compile(rf"\b\d{{1,2}}[:.h]\d{{2}}\b|\b\d{{1,2}} ?h\b|\b\d{{1,2}} ?(?:am|pm)\b|"
+    "hora": _lre(rf"\b\d{{1,2}}[:.h]\d{{2}}\b|\b\d{{1,2}} ?h\b|\b\d{{1,2}} ?(?:am|pm)\b|"
                        rf"\blas (?:\d{{1,2}}|{_NUM_RELOJ})\b|\bmediodia\b|\bmedianoche\b|\bnoon\b|\bmidnight\b"),
-    "importe": re.compile(r"\d[\d.,]*\s*(?:€|eur\b|euros?\b|\$|usd\b|£|centimos?\b)|(?:€|\$|£)\s?\d|"
+    "importe": _lre(r"\d[\d.,]*\s*(?:€|eur\b|euros?\b|\$|usd\b|£|centimos?\b)|(?:€|\$|£)\s?\d|"
                           r"\b(?:importe|precio|tarifa|coste|total|price|cost)\w*\s*:?\s*\d|"
                           r"\bgratis\b|\bgratuit\w*|\bsin coste\b|\bfree\b|\bno (?:se )?cobra\b"),
+    "puntuacion": _lre(r"\b(?:puntos?|ptos?|pts|estrellas?|stars?|puntuacion|calificacion|score|rating)\b"
+                       r"|\d\s*/\s*(?:5|10|100)\b|\bsobre\s+(?:5|10|100)\b"),
 }
 
 
@@ -860,18 +968,54 @@ _CUMPLE_SUBTIPO = {
 # pueden ser un banco, una gestoria o "dos mensualidades": la ablacion v1 perdio 3 aciertos con ellos) y solo si la
 # pregunta pide la cantidad ("cuanto", "que sueldo", "cual es la cuota").
 _IMPORTE_V2_NOMBRES = r"(?:sueldo|salario|cuota|honorario)s?"
-_IMPORTE_V2 = re.compile(rf"\b(?:cuant[oa]s?|how much)\b.*\b{_IMPORTE_V2_NOMBRES}\b|"
+_IMPORTE_V2 = _lre(rf"\b(?:cuant[oa]s?|how much)\b.*\b{_IMPORTE_V2_NOMBRES}\b|"
                          rf"\b(?:que|cual(?:es)?(?: es| son)?(?: el| la| los| las)?)\s+{_IMPORTE_V2_NOMBRES}\b")
 
 
 def subtipo_pedido(query: str) -> str:
-    """"hora", "importe" o "" (ver _PIDE_SUBTIPO)."""
+    """"hora", "importe", "puntuacion" o "" (ver _PIDE_SUBTIPO)."""
     f = fold(query)
+    if not any(k in f for k in ("hora", "time", "cuant", "precio", "importe", "tarifa", "cost", "price", "fee",
+                                "how much", "sueldo", "salario", "cuota", "honorario",
+                                "puntuacion", "calificacion", "score", "rating")):
+        return ""
     sub = next((t for t, rx in _PIDE_SUBTIPO if rx.search(f)), "")
-    if (not sub and IMPORTE_V2_ON and _IMPORTE_V2.search(f) and tipo_pedido(query) not in ("fecha", "version")
-            and not _QUIEN_RE.search(f)):
+    if not sub and IMPORTE_V3_ON and _IMPORTE_V3.search(f):
         sub = "importe"
+    if (not sub and IMPORTE_V2_ON and _IMPORTE_V2.search(f) and tipo_pedido(query) not in ("fecha", "version")
+            and not (("quien" in f or "who" in f) and _QUIEN_RE.search(f))):
+        sub = "importe"
+    if not sub and IMPORTE_V3_ON and _PIDE_PUNTUACION.search(f):
+        sub = "puntuacion"
     return sub
+
+
+_PERIODO_TARIFA = (
+    ("ano", _lre(r"\b(?:al ano|por ano|anual(?:es|mente)?|cada ano|per year|yearly|annual(?:ly)?)\b")),
+    ("mes", _lre(r"\b(?:al mes|por mes|mensual(?:es|mente)?|cada mes|per month|monthly)\b")),
+    ("dia", _lre(r"\b(?:al dia|por dia|diari[oa]s?|cada dia|per day|daily)\b")),
+    ("hora", _lre(r"\b(?:por hora|a la hora|cada hora|per hour|hourly)\b")),
+)
+_PIDE_FUTURO_RE = _lre(r"\b(?:proxim[oa]|siguiente|previst[oa]|programad[oa]|next|upcoming|scheduled)\b")
+_SOLO_PASADO_RE = _lre(r"\b(?:ultim[oa]|anterior|pasad[oa]|last|previous)\b")
+_MARCA_FUTURO_RE = _lre(r"\b(?:proxim[oa]|siguiente|previst[oa]|programad[oa]|pendiente|planificad[oa]|next|upcoming|scheduled)\b")
+
+
+def cumple_coherencia_temporal(texto: str, query: str, tipo: str, sub: str) -> bool:
+    """Coherencia de periodo en tarifas ("al ano" vs "al mes") y de direccion temporal ("proximo" vs "ultimo")."""
+    if not PERIODO_TARIFA_ON:
+        return True
+    qf, pf = fold(query), fold(texto)
+    if sub == "importe":
+        pq = next((k for k, rx in _PERIODO_TARIFA if rx.search(qf)), "")
+        if pq:
+            p_en_texto = {k for k, rx in _PERIODO_TARIFA if rx.search(pf)}
+            if p_en_texto and pq not in p_en_texto:
+                return False
+    if tipo == "fecha" and _PIDE_FUTURO_RE.search(qf) and not _SOLO_PASADO_RE.search(qf):
+        if _SOLO_PASADO_RE.search(pf) and not _MARCA_FUTURO_RE.search(pf):
+            return False
+    return True
 
 
 def cumple_subtipo(texto: str, sub: str) -> bool:
@@ -881,7 +1025,7 @@ def cumple_subtipo(texto: str, sub: str) -> bool:
 # Ola 3 (idea 2), unidad contada: "cuantos/cuantas/how many <nombre>" pide un numero de ese nombre. El pasaje debe
 # traer un numero a 3 palabras o menos del nombre (o de su unidad); en una tabla basta el nombre en la cabecera y un
 # numero en la fila. Fijado con dev y el estres; no se aplica si la consulta va en otro idioma que la memoria.
-_CONTADO_RE = re.compile(r"\b(?:cuant[oa]s|how many)\s+([^\W\d_]{3,})")
+_CONTADO_RE = _lre(r"\b(?:cuant[oa]s|how many)\s+([^\W\d_]{3,})")
 _UNIDAD_FORMAS = {"dia": {"jornada", "d"}, "jornada": {"dia"}, "day": {"d"}, "hora": {"h"}, "hour": {"h"},
                   "minuto": {"min"}, "minute": {"min"}, "euro": {"eur"}, "metro": {"m2", "m"}, "kilometro": {"km"},
                   "kilo": {"kg"}}
@@ -892,30 +1036,46 @@ _NUM_CONTADO = set(NUM_PALABRAS) | set(NUM_INGLES) | {"un", "una", "media", "med
 # Nombres genericos que el texto casi nunca repite ("cuantas personas" frente a "14 temporeros"): no se exigen.
 _CONTADO_GENERICO = frozenset({"persona", "personas", "gente", "people", "person", "empleados", "trabajadores",
                                "miembros", "cosas", "elementos", "unidades", "veces", "times", "items"})
+# Unidades de tiempo: admiten conversiones entre si ("cuantas semanas" <-> "175 dias"), pero siguen exigiendo
+# una unidad de tiempo en el pasaje (asi "cuantas horas" no acepta escalas "1/500").
+_TIEMPO_FORMAS = frozenset({"segundo", "segundos", "seg", "s", "minuto", "minutos", "min",
+                            "hora", "horas", "h", "hrs", "dia", "dias", "d", "jornada", "jornadas",
+                            "semana", "semanas", "mes", "meses", "ano", "anos",
+                            "second", "seconds", "minute", "minutes", "hour", "hours",
+                            "day", "days", "week", "weeks", "month", "months", "year", "years"})
 
 
 def unidad_pedida(ctx: Ctx | None, query: str) -> str:
     """Nombre contado que pide la consulta ("cuantos dias" -> "dias"), o "" (sin ella, generico o en otro idioma)."""
     if not UNIDAD_ON:
         return ""
-    m = _CONTADO_RE.search(fold(query))
+    f = fold(query)
+    if "cuant" not in f and "how many" not in f:
+        return ""
+    m = _CONTADO_RE.search(f)
     if not m or m.group(1) in _CONTADO_GENERICO:
         return ""
-    if ctx is not None:
+    if not UNIDAD_V2_ON and ctx is not None:
         iq, ic = idioma(query), idioma_corpus(ctx)
         if iq and ic and iq != ic:
             return ""
     return m.group(1)
 
 
-def cumple_unidad(texto: str, nombre: str) -> bool:
+def cumple_unidad(texto: str, nombre: str, query: str = "") -> bool:
     if not nombre:
         return True
+    if UNIDAD_V2_ON and query:
+        iq, ip = idioma(query), idioma(texto)
+        if iq and ip and iq != ip:
+            return True
     def singular(w: str) -> str:
         return w[:-2] if len(w) > 5 and w.endswith("es") else w[:-1] if len(w) > 3 and w.endswith("s") else w
 
     raiz = singular(nombre)
     formas = {nombre, raiz, _stem(nombre)} | _UNIDAD_FORMAS.get(raiz, set())
+    if UNIDAD_V2_ON and (nombre in _TIEMPO_FORMAS or raiz in _TIEMPO_FORMAS):
+        formas |= _TIEMPO_FORMAS
     toks = WORD_RE.findall(fold(texto.replace("|", " | ")))
 
     def es_num(w: str) -> bool:
@@ -936,13 +1096,26 @@ def cumple_unidad(texto: str, nombre: str) -> bool:
 
 # Ola 3 (idea 2), persona: "quien/quienes/who" pide un nombre propio que no este en la consulta, o una organizacion o
 # un cargo. Las palabras con mayuscula al principio de frase no cuentan.
-_QUIEN_RE = re.compile(r"(?:^|[¿\s])(?:quien(?:es)?|who|whom)\b")
-_ORG_RE = re.compile(r"\b(?:s\.?l\.?|s\.?a\.?|gestoria|empresa|equipo|asesoria|mutua|banco|proveedor|taller|clinica|"
+_QUIEN_RE = _lre(r"(?:^|[¿\s])(?:quien(?:es)?|who|whom)\b")
+_QUE_ORG_RE = _lre(
+    r"\b(?:que|cual(?:es)?|which|what)\s+(?:constructora|empresa|firma|compania|proveedor\w*|distribuidor\w*|"
+    r"aseguradora|banco|entidad|estudio|gestoria|asesoria|mutua|company|firm|supplier|vendor|contractor)\b")
+_ORG_RE = _lre(r"\b(?:s\.?l\.?|s\.?a\.?|gestoria|empresa|equipo|asesoria|mutua|banco|proveedor|taller|clinica|"
                      r"departamento|servicio|responsable|coordinador\w*|direccion|director\w*|jefe|jefa|team|ltd|inc)\b")
 
 
 def pide_persona(query: str) -> bool:
-    return PERSONA_ON and _QUIEN_RE.search(fold(query)) is not None
+    if not PERSONA_ON:
+        return False
+    f = fold(query)
+    if ("quien" in f or "who" in f) and _QUIEN_RE.search(f) is not None:
+        return True
+    if PERSONA_V2_ON and any(k in f for k in ("constructora", "empresa", "firma", "compania", "proveedor",
+                                               "distribuidor", "aseguradora", "banco", "entidad", "estudio",
+                                               "gestoria", "asesoria", "mutua", "company", "firm", "supplier",
+                                               "vendor", "contractor")):
+        return _QUE_ORG_RE.search(f) is not None
+    return False
 
 
 def cumple_persona(texto: str, query: str) -> bool:
@@ -962,10 +1135,10 @@ CITA_MAX_CHARS = 160  # linea del destino que se anade a un pasaje que remite a 
 # temporal se contesta con la entrada que toca por fecha, no por palabras: "antes de X" (la anterior a X), "dejamos
 # de X" (la siguiente), "en junio de 2026" (la vigente ese mes) o "cuando ..." (la del cambio y la anterior).
 CRONO_MIN = 3
-_CRONO_RE = re.compile(r"^\s*(?:[-*+]\s+)?(\d{4})-(\d{2})-(\d{2})\s*:\s*(\S.*?)\s*$")
-_CRONO_TITULO = re.compile(r"historial|cronolog|history|changelog|evolucion|cambios")
-_ANTES_RE = re.compile(r"\b(?:antes de(?:l| la| las| los| que)?|before)\s+(.+)$")
-_DESPUES_RE = re.compile(r"\b(?:dej\w+ de|despues de(?:l| la| las| los| que)?|tras|after|stopp?ed)\s+(.+)$")
+_CRONO_RE = _lre(r"^\s*(?:[-*+]\s+)?(\d{4})-(\d{2})-(\d{2})\s*:\s*(\S.*?)\s*$")
+_CRONO_TITULO = _lre(r"historial|cronolog|history|changelog|evolucion|cambios")
+_ANTES_RE = _lre(r"\b(?:antes de(?:l| la| las| los| que)?|before)\s+(.+)$")
+_DESPUES_RE = _lre(r"\b(?:dej\w+ de|despues de(?:l| la| las| los| que)?|tras|after|stopp?ed)\s+(.+)$")
 
 
 def cronologia(body: str, cabecera: str) -> list[tuple[str, str]]:
@@ -1065,9 +1238,12 @@ def seguir_cita(ctx: Ctx, c: dict, passage: str, query: str, terms: set[str],
                                           and cumple_subtipo(propio, sub))
     toks = {fold(t) for t in tokenize_query(query)} - _FUNC_ES - _FUNC_EN
     faltan = {t for t in toks if len(t) >= 3 and t not in _MARCAS_VIGENTE and not _unit_hits(propio, {t})}
+    busca_porque = DEC_PORQUE_ON and bool(_PIDE_PORQUE_RE.search(fold(query)))
     for ref, kind in refs:
         d, sucesora = _destino_cita(ctx, ref, kind, terms, c, tipo if sin_tipo else "", sub if sin_tipo else "")
-        if d is None or not (sin_tipo or (faltan and _unit_hits(
+        tiene_porque = (busca_porque and d is not None and d["kind"] == "decision"
+                        and bool(re.search(r"(?im)^[-*\s]*(?:por\s+qu[eé]|motivo|raz[oó]n)\s*:\s*\S", d["body"] or "")))
+        if d is None or not (sin_tipo or tiene_porque or (faltan and _unit_hits(
                 f"{d['title']} {d['description']} {d['section']} {d['body']}", faltan))):
             continue
         linea = extract_passage(d["body"], d["description"], terms, CITA_MAX_CHARS, query=query,
@@ -1392,7 +1568,8 @@ def _ask_pick(ctx: Ctx, query: str, limit: int, max_chars: int, guard: list[str]
                     continue
                 # Idea 2: unidad contada y persona, igual de estrictos que el subtipo.
                 if (not desmiente and not filas_listado
-                        and not (cumple_unidad(p_dato, uni) and (not persona or cumple_persona(p_dato, query)))):
+                        and not (cumple_unidad(p_dato, uni, query) and (not persona or cumple_persona(p_dato, query))
+                                 and cumple_coherencia_temporal(p_dato, query, tipo, sub))):
                     sin_tipo = True
                     continue
                 if HABLANTE_ON and not desmiente and otro_hablante(ctx, c, query, p_dato):
@@ -1402,7 +1579,7 @@ def _ask_pick(ctx: Ctx, query: str, limit: int, max_chars: int, guard: list[str]
                     # pedido y el reranker le da al menos nota media; la linea vigente, solo con nota alta.
                     if not (not c.get("vigente") and c.get("score_sem", float("-inf")) >= c.get("atajo_mid", float("inf"))
                             and cumple_tipo(p_dato, tipo) and cumple_subtipo(p_dato, sub)
-                            and cumple_unidad(p_dato, uni) and (not persona or cumple_persona(p_dato, query))):
+                            and cumple_unidad(p_dato, uni, query) and (not persona or cumple_persona(p_dato, query))):
                         c["firme"] = False
                 if LISTADO_BLOQUES_ON and destino is None and pide_bloques(query, ids):
                     p = agregar_bloques(ctx, c, p, query)
@@ -1559,6 +1736,13 @@ def _texto_zona_gris(cands: list[dict]) -> str:
         for i, z in enumerate(cands, 1)])
 
 
+def ask_solo_lectura_en_proceso(root: Path, query: str, limit: int = 3, max_chars: int = ASK_MAX_CHARS,
+                                alts: list[str] | None = None) -> dict:
+    """Consulta lexica estrictamente solo lectura en proceso (thread-safe, sin mutar os.environ ni escribir)."""
+    with Ctx(root, index=False, solo_lectura=True, sin_semantico=True) as ctx:
+        return ask_ctx(ctx, query, limit, max_chars, alts)
+
+
 def ask(root: Path, query: str, limit: int = 3, max_chars: int = ASK_MAX_CHARS, alts: list[str] | None = None,
         lista: bool = False) -> dict:
     """Flujo real de `mem.py ask`: una busqueda y el pasaje del primer resultado. `alts` son reformulaciones de la
@@ -1583,6 +1767,8 @@ def ask_ctx(ctx: Ctx, query: str, limit: int = 3, max_chars: int = ASK_MAX_CHARS
     lista = bool(lista) and LISTA_ON
     clave = _clave_respuesta(ctx, query, limit, max_chars, alts, lista) if cache else None
     if clave is not None and clave in _CACHE_RESPUESTAS:
+        import copy
+
         t, guardada = _CACHE_RESPUESTAS[clave]
         if time.monotonic() - t <= CACHE_RESPUESTAS_TTL:
             _CACHE_RESPUESTAS.move_to_end(clave)
@@ -1590,6 +1776,8 @@ def ask_ctx(ctx: Ctx, query: str, limit: int = 3, max_chars: int = ASK_MAX_CHARS
         del _CACHE_RESPUESTAS[clave]
     out = _ask_ctx(ctx, query, limit, max_chars, alts, lista)
     if clave is not None and not out["meta"].get("semantica_error") and out["meta"].get("semantica") != "error":
+        import copy
+
         _CACHE_RESPUESTAS[clave] = (time.monotonic(), copy.deepcopy(out))
         while len(_CACHE_RESPUESTAS) > CACHE_RESPUESTAS_MAX:
             _CACHE_RESPUESTAS.popitem(last=False)
@@ -1611,6 +1799,8 @@ def _clave_respuesta(ctx: Ctx, query: str, limit: int, max_chars: int, alts, lis
         filas += ctx.conn.execute("SELECT key, value, '', '' FROM meta ORDER BY key").fetchall()
     except sqlite3.Error:
         return None
+    import hashlib
+
     huella = hashlib.sha1("|".join(":".join(map(str, f)) for f in filas).encode("utf-8")).hexdigest()
     cfg = json.dumps(ctx.cfg, sort_keys=True, default=str) if isinstance(ctx.cfg, dict) else repr(ctx.cfg)
     entorno = tuple(os.environ.get(k, "") for k in ("MEM_NO_SEMANTIC", "MEM_CONFORMAL", "MEM_SEMANTIC_MODEL",

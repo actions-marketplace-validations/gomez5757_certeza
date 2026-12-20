@@ -15,8 +15,8 @@ en _AL_ARRANCAR (motor/_cabecera.py), sin tocar motor/cli.py.
 RECIBO_MAX_BYTES = 400
 RECIBO_HUELLA_HEX = 16
 RECIBO_FRASE_MAX = 300
-RECIBO_CORTES_RE = re.compile(r"\s*(?:\[…\]|…|\.\.\.|\r?\n)\s*")
-RECIBO_PALABRA_RE = re.compile(r"\w{3,}")
+RECIBO_CORTES_RE = _lre(r"\s*(?:\[…\]|…|\.\.\.|\r?\n)\s*")
+RECIBO_PALABRA_RE = _lre(r"\w{3,}")
 
 
 def _recibo_frase_entera(texto: str, i: int, j: int) -> tuple[int, int]:
@@ -69,6 +69,8 @@ def recibo_de_bytes(rel: str, data: bytes, pasaje: str) -> str:
     """Linea `[RECIBO] archivo:Ln sha256:<16 hex> "frase"` de como mucho RECIBO_MAX_BYTES. La frase es un tramo
     contiguo de `data` (recortado por el final si no cabe); sin frase localizable o con un archivo que no es UTF-8
     (p. ej. .docx) el recibo dice `sin frase verificable` y conserva archivo y huella."""
+    import hashlib
+
     huella = hashlib.sha256(data).hexdigest()[:RECIBO_HUELLA_HEX]
     rel = re.sub(r"[\x00-\x1f\x7f]", "", str(rel).replace("\\", "/"))
     if len(rel.encode("utf-8")) > 200:

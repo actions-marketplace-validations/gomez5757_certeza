@@ -11,21 +11,20 @@ Funciones que usan la red (y que datos envian):
 """
 from __future__ import annotations
 
-import argparse
-import hashlib
 import json
 import os
-import re
-import shutil
-import subprocess
 import sys
-from copy import deepcopy
 from pathlib import Path
 
-# Despacho temprano del servidor MCP: antes de tocar stdout, de importar registro y del analizador de la CLI.
+# Despacho temprano de subcomandos ligeros (mcp, pulso, ask-todos): evita importar 23 modulos de comandos/.
 # Con `-I` la carpeta del script no esta en sys.path: se anade a mano.
-if __name__ == "__main__" and sys.argv[1:2] in (["mcp"], ["mcp-config"]):
+if __name__ == "__main__" and sys.argv[1:2] in (["mcp"], ["mcp-config"], ["skills"]):
     sys.path.insert(0, str(Path(__file__).resolve().parent))
+    if sys.argv[1] == "skills":
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+        import skills_catalogo
+
+        sys.exit(skills_catalogo.cli_main(sys.argv[2:]))
     if sys.argv[1] == "mcp":
         import mcp_server
 
@@ -34,7 +33,159 @@ if __name__ == "__main__" and sys.argv[1:2] in (["mcp"], ["mcp-config"]):
 
     sys.exit(mcp_config.main(sys.argv[2:]))
 
+if (
+    __name__ == "__main__"
+    and sys.argv[1:2]
+    and sys.argv[1] in ("pulso", "pulse", "ask-todos", "buscar-todos", "ask-all")
+    and "-h" not in sys.argv[2:]
+    and "--help" not in sys.argv[2:]
+    and "--lang" not in sys.argv[1:]
+    and os.environ.get("CERTEZA_LANG", "").lower() in ("", "es")
+):
+    _cmd_fast = sys.argv[1]
+    _rest = sys.argv[2:]
+    _ok_fast = True
+    if _cmd_fast in ("pulso", "pulse"):
+        _solo_activos = 0
+        _limite = 0
+        _max_bytes = 4000
+        _guardar = ""
+        _as_json = False
+        _j = 0
+        while _j < len(_rest):
+            _t = _rest[_j]
+            if _t == "--json":
+                _as_json = True
+                _j += 1
+            elif _t == "--solo-activos" and _j + 1 < len(_rest):
+                try:
+                    _solo_activos = int(_rest[_j + 1])
+                except ValueError:
+                    _ok_fast = False
+                    break
+                _j += 2
+            elif _t == "--limite" and _j + 1 < len(_rest):
+                try:
+                    _limite = int(_rest[_j + 1])
+                except ValueError:
+                    _ok_fast = False
+                    break
+                _j += 2
+            elif _t == "--max-bytes" and _j + 1 < len(_rest):
+                try:
+                    _max_bytes = int(_rest[_j + 1])
+                except ValueError:
+                    _ok_fast = False
+                    break
+                _j += 2
+            elif _t == "--guardar" and _j + 1 < len(_rest):
+                _guardar = _rest[_j + 1]
+                _j += 2
+            else:
+                _ok_fast = False
+                break
+        if _ok_fast:
+            sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+            sys.path.insert(0, str(Path(__file__).resolve().parent))
+            import federacion as _fed
+
+            _items = _fed.generar_pulso(solo_activos_dias=_solo_activos, limite=_limite)
+            if _as_json:
+                print(json.dumps({"proyectos": _items, "total": len(_items)}, ensure_ascii=False, indent=2))
+            else:
+                _txt = _fed.formatear_pulso(_items, max_bytes=_max_bytes)
+                if _guardar:
+                    from comandos import i18n as _i18n
+
+                    _dest = Path(_guardar).expanduser().resolve()
+                    _dest.parent.mkdir(parents=True, exist_ok=True)
+                    _dest.write_text(_txt, encoding="utf-8")
+                    print(_i18n.t("cli.pulso.guardado", dest=_dest, n=len(_items), octetos=len(_txt.encode("utf-8"))))
+                else:
+                    print(_txt, end="")
+            sys.exit(0)
+    else:
+        _pos_at: list[str] = []
+        _limit_at = 8
+        _proy_at = ""
+        _sem_at = False
+        _to_at = 15.0
+        _json_at = False
+        _j = 0
+        while _j < len(_rest):
+            _t = _rest[_j]
+            if _t == "--json":
+                _json_at = True
+                _j += 1
+            elif _t == "--semantico":
+                _sem_at = True
+                _j += 1
+            elif _t == "--limit" and _j + 1 < len(_rest):
+                try:
+                    _limit_at = int(_rest[_j + 1])
+                except ValueError:
+                    _ok_fast = False
+                    break
+                _j += 2
+            elif _t == "--proyecto" and _j + 1 < len(_rest):
+                _proy_at = _rest[_j + 1]
+                _j += 2
+            elif _t == "--timeout" and _j + 1 < len(_rest):
+                try:
+                    _to_at = float(_rest[_j + 1])
+                except ValueError:
+                    _ok_fast = False
+                    break
+                _j += 2
+            elif _t.startswith("-"):
+                _ok_fast = False
+                break
+            else:
+                _pos_at.append(_t)
+                _j += 1
+        if _ok_fast and len(_pos_at) == 1:
+            sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+            sys.path.insert(0, str(Path(__file__).resolve().parent))
+            import federacion as _fed
+
+            _cob: dict = {}
+            _hits = _fed.buscar_en_todos(
+                _pos_at[0], limite=_limit_at, proyecto_filtro=_proy_at,
+                semantico=_sem_at, timeout_s=_to_at, cobertura=_cob,
+            )
+            _fall = _cob.get("fallidos") or []
+            if _json_at:
+                print(json.dumps({
+                    "consulta": _pos_at[0], "resultados": _hits, "total": len(_hits),
+                    "cobertura": {"parcial": bool(_fall), "consultados": _cob.get("consultados", 0), "fallidos": _fall},
+                }, ensure_ascii=False, indent=2))
+            else:
+                if not _hits:
+                    from comandos import i18n as _i18n
+
+                    _donde = _i18n.t("cli.ask.donde_respondieron") if _fall else _i18n.t("cli.ask.donde_registrados")
+                    print(_i18n.t("cli.ask.sin_resultados", donde=_donde, consulta=_pos_at[0]))
+                for _h in _hits:
+                    _sec = f" · {_h['seccion']}" if _h["seccion"] else ""
+                    _hid = f" [{_h['id']}]" if _h["id"] else ""
+                    print(f"[{_h['proyecto']}]{_sec}{_hid}")
+                    print(f"  {_h['respuesta']}")
+                if _fall:
+                    from comandos import i18n as _i18n
+
+                    print(_i18n.t("cli.ask.cobertura", n=len(_fall)))
+                    for _f in _fall:
+                        print(f"  - {_f['proyecto']}: {_f['motivo']}")
+            sys.exit(0)
+
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+import argparse  # noqa: E402
+import hashlib  # noqa: E402
+import re  # noqa: E402
+import shutil  # noqa: E402
+import subprocess  # noqa: E402
+from copy import deepcopy  # noqa: E402
+
 RAIZ = Path(__file__).resolve().parent
 if str(RAIZ) not in sys.path:
     sys.path.insert(0, str(RAIZ))
@@ -1188,6 +1339,11 @@ def cmd_consolidar(args) -> None:
 
 
 def main() -> None:
+    if sys.argv[1:2] == ["skills"]:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+        import skills_catalogo
+
+        sys.exit(skills_catalogo.cli_main(sys.argv[2:]))
     if sys.argv[1:2] in (["mcp"], ["mcp-config"]):  # entrada `certeza mcp` instalada con pip
         import mcp_config
         import mcp_server

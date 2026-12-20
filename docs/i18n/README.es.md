@@ -11,7 +11,7 @@ A diferencia de Mem0 (FastAPI + Postgres/pgvector + Neo4j) o Zep/Graphiti (servi
 - **Nube E2EE opcional y app de escritorio:** almacén cifrado `MEM3` (AES-256-GCM), app nativa Tauri v2, servidor de equipo autoalojado opcional (`certeza-server`) y puerta Git sin LLM (`certeza-puerta`).
 - **Proyectos técnicos y no técnicos:** repositorios de código, despachos, consultoría, operaciones o estudio.
 
-> Estado: **v1.0.0** de código abierto (MIT). CLI (`--lang es|en`) y aplicación de escritorio en español e inglés, más de 2.500 pruebas automatizadas y auditoría estática con Cloudflare `security-audit` y Google `mantis`.
+> Estado: **v1.1.0** de código abierto (MIT). CLI (`--lang es|en`) y aplicación de escritorio en español e inglés, más de 2.600 pruebas automatizadas y auditoría estática con Cloudflare `security-audit` y Google `mantis`.
 
 ![Demo de abstención de certeza](../../docs/imagenes/abstencion-demo.gif)
 
@@ -68,7 +68,10 @@ python ~/certeza/certeza.py mcp-config --client cursor --carpeta ~/ruta/a/tu-pro
 
 Imprime solo el fragmento JSON para ese cliente (el archivo de destino sale por stderr). El servidor es un proceso local `stdio` sin dependencias extra: por defecto ofrece `ask` y `expand` (221 tokens de definiciones), `--write` añade un `decide` idempotente y `--lectura alias=RUTA` añade `ask_todos` y `pulso` de solo lectura sobre otros proyectos. Habla MCP de `2024-11-05` a `2025-11-25` (con saludo) y `2026-07-28` (metadatos por petición, `server/discover`). Las herramientas no aceptan rutas; solo se indexan fuentes de `memoria/`, en un índice privado en memoria, sin seguir enlaces y sin nada que parezca una clave. Usado en solo lectura, no escribe nada en tu proyecto. `ask` entrega lo mismo que la CLI: la respuesta, `[VERIFICA]` con su alternativa y hasta 5 candidatos de zona gris con sus marcas de vigencia. Medido en el duro v2 (A/B pareado 48591295931), un cliente MCP llega al mismo techo que la CLI (86,2 %, 0 preguntas distintas) con 130,3 tokens por acierto.
 
-### Qué incluye la v1.0.0
+### Qué incluye la v1.1.0
+
+- **Rendimiento extremo y menor huella (nuevo en v1.1.0):** arranque CLI léxico en ~55 ms, `ask-todos` federado 11,5× más rápido, indexado 7× más rápido, embeddings paralelos 3,56× más rápidos, −79 % de RAM en el worker semántico (~340 MB con ONNX mmap), −1,24 GB en caché de modelos, vectores Q8 y mayor precisión en paráfrasis, trampas y Recall@5 con 0 regresiones.
+- **Catálogo de skills bajo demanda (nuevo en v1.1.0):** CLI `certeza skills` y herramienta MCP `buscar_skill` para buscar y cargar skills especializadas en `~/.agents/skills-catalogo` solo cuando hacen falta, manteniendo el arranque ≤ 12 KB.
 
 - **App de escritorio y modo equipo (`app/`):** aplicación nativa con Tauri v2 + React + CodeMirror 6 (y modo web servido por `certeza-server` en `/app`) con 6 pantallas — Notas, Bandeja de revisión, Preguntas, Acuerdos/Decisiones, Privacidad y AEPD, y Conectar IAs —, selector rápido de proyectos, preservación byte a byte del Markdown (compatible con Obsidian), CSP estricta y cero recursos externos.
 - **Privacidad y cumplimiento:** modos `air-gapped` / `privado` / `equipo` aplicados por código, llavero cifrado `MEM3` con rotación de clave, kit de recuperación de 24 palabras BIP-39 + Shamir k-de-n, borrado criptográfico por cliente con certificado, procedencia y cuarentena (`cuarentena` / `verificada`), recibos verificables (`--recibo`), registro de accesos MCP e informe técnico AEPD.

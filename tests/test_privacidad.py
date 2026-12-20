@@ -23,6 +23,8 @@ EXCEPCIONES = {
     "benchmark_ingesta.py": "corpus sintetico con telefonos, tarjeta de prueba y datos inventados",
     "evaluar.py": "corpus sintetico de evaluacion con telefonos inventados",
     "docs/palanca3-reranker-fp16.md": "tabla de tamanos en bytes con puntos (falso positivo de telefono)",
+    "app/ui/src/iconos.tsx": "trazos SVG con coordenadas numericas (falso positivo de telefono)",
+    "app/ui/src/pantallas/Privacidad.tsx": "trazos SVG con coordenadas numericas (falso positivo de telefono)",
 }
 
 
