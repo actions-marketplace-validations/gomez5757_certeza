@@ -94,7 +94,8 @@ def test_privada_cli_etiqueta_cada_capa_y_ordena_por_banda(tmp_path):
     ampliado = _mem(root, "expand", f"privada:{ident}")
     assert ampliado.startswith("[capa: privada] ") and f"[{ident}]" in ampliado and "Iratxe" in ampliado
     busca = _mem(root, "search", "médico")
-    assert busca.startswith("[capa: proyecto]\nSin resultados.\n[capa: privada]\n") and "Iratxe" in busca
+    assert busca.startswith("[capa: proyecto]\nSin resultados.\n[capa: privada]\n") and "Salud" in busca
+    assert "Iratxe" in _mem(root, "search", "--con-fragmento", "médico")
     filas = json.loads(_mem(root, "search", "--json", "médico"))
     assert filas and {f["capa"] for f in filas} == {"privada"}
     # La memoria del proyecto nunca indexa la privada.

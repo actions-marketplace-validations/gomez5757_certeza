@@ -98,6 +98,140 @@ def related_docs(root_or_ctx, doc_id: str, hops: int = 1, limit: int = 8,
         return _related_ctx(ctx, doc_id, hops, limit, include_overturned)
 
 
+def _rel_vigente(desde: str, hasta: str, fecha: str) -> bool:
+    """desde inclusivo, hasta exclusivo."""
+    if not fecha:
+        return True
+    if desde and fecha < desde:
+        return False
+    if hasta and fecha >= hasta:
+        return False
+    return True
+
+
+def relaciones_recorrer(root_or_ctx, origen: str, *, predicados: list[str] | None = None,
+                        saltos: int = 3, vigente_en: str = "", max_nodos: int = 500,
+                        max_caminos: int = 100) -> dict:
+    """Recorrido por niveles sobre relaciones tipadas (doc_relaciones), con vigencia [desde, hasta),
+    proteccion contra ciclos, presupuesto de nodos/caminos y deteccion de valores incompatibles."""
+    saltos = max(1, min(int(saltos), 5))
+    if vigente_en and not _REL_FECHA_RE.match(vigente_en):
+        raise ValueError(f"Fecha invalida para --vigente-en (esperado AAAA-MM-DD): {vigente_en}")
+    preds = {fold(p).strip() for p in (predicados or []) if p and p.strip()}
+    orig_key, orig_lbl = _rel_norm_entidad(origen)
+    if not orig_key:
+        return {"origen": origen, "vigente_en": vigente_en, "caminos": [], "conflictos": [], "incompleto": False}
+
+    def _run(conn: sqlite3.Connection) -> dict:
+        caminos: list[list[dict]] = []
+        frontera: list[tuple[str, list[dict], set[str]]] = [(orig_key, [], {orig_key})]
+        nodos_visitados = 0
+        incompleto = False
+        valores_por_par: dict[tuple[str, str], list[dict]] = {}
+
+        for _ in range(saltos):
+            if not frontera:
+                break
+            claves = sorted({k for k, _, _ in frontera})
+            filas: list[tuple] = []
+            for i in range(0, len(claves), 200):
+                chunk = claves[i:i + 200]
+                marks = ",".join("?" * len(chunk))
+                filas.extend(conn.execute(
+                    f"SELECT file, linea, origen_key, origen, predicado, destino_key, destino, desde, hasta, confianza "
+                    f"FROM doc_relaciones WHERE origen_key IN ({marks})",
+                    chunk,
+                ).fetchall())
+            por_origen: dict[str, list[dict]] = {}
+            for file, linea, o_k, o_l, pred, d_k, d_l, desde, hasta, conf in filas:
+                if preds and pred not in preds:
+                    continue
+                if not _rel_vigente(desde, hasta, vigente_en):
+                    continue
+                arista = {
+                    "origen": o_l, "origen_key": o_k, "predicado": pred,
+                    "destino": d_l, "destino_key": d_k, "desde": desde, "hasta": hasta,
+                    "fuente": f"{file}:{linea}", "confianza": conf,
+                }
+                por_origen.setdefault(o_k, []).append(arista)
+                valores_por_par.setdefault((o_k, pred), []).append(arista)
+
+            siguiente: list[tuple[str, list[dict], set[str]]] = []
+            for nodo_k, ruta, vistos in frontera:
+                aristas = por_origen.get(nodo_k, [])
+                for a in aristas:
+                    nodos_visitados += 1
+                    if nodos_visitados > max_nodos or len(caminos) >= max_caminos:
+                        incompleto = True
+                        break
+                    dk = a["destino_key"]
+                    if dk and dk in vistos:
+                        continue  # evita ciclos
+                    nueva_ruta = ruta + [a]
+                    caminos.append(nueva_ruta)
+                    if dk:
+                        siguiente.append((dk, nueva_ruta, vistos | {dk}))
+                if incompleto:
+                    break
+            frontera = siguiente
+            if incompleto:
+                break
+
+        conflictos = []
+        for (o_k, pred), lista in valores_por_par.items():
+            unicos = {a["destino"] for a in lista}
+            if len(unicos) > 1:
+                conflictos.append({
+                    "origen": lista[0]["origen"], "predicado": pred,
+                    "valores": sorted(unicos),
+                    "fuentes": sorted({a["fuente"] for a in lista}),
+                })
+        return {
+            "origen": orig_lbl, "vigente_en": vigente_en, "saltos": saltos,
+            "caminos": caminos, "conflictos": conflictos, "incompleto": incompleto,
+        }
+
+    if isinstance(root_or_ctx, Ctx):
+        return _run(root_or_ctx.conn)
+    with Ctx(Path(root_or_ctx)) as ctx:
+        return _run(ctx.conn)
+
+
+def _registrar_cli_relaciones_tipadas(sub, parsers):
+    p = sub.add_parser("relaciones", aliases=["relations"],
+                       help="Recorre relaciones tipadas `rel: pred -> destino` con fecha de vigencia")
+    p.add_argument("origen", help="Entidad o titulo de partida")
+    p.add_argument("--predicado", action="append", default=[], help="Filtrar por predicado (repetible)")
+    p.add_argument("--saltos", type=int, choices=(1, 2, 3, 4, 5), default=3)
+    p.add_argument("--vigente-en", default="", help="Fecha AAAA-MM-DD (desde inclusivo, hasta exclusivo)")
+    p.add_argument("--json", action="store_true")
+
+    def _manejar(root, args):
+        res = relaciones_recorrer(root, args.origen, predicados=args.predicado,
+                                  saltos=args.saltos, vigente_en=args.vigente_en)
+        if args.json:
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+            return True
+        if res["conflictos"]:
+            print("[CONFLICTO / ABSTENCION] Valores incompatibles vigentes en la misma fecha:")
+            for c in res["conflictos"]:
+                print(f"  - {c['origen']} · {c['predicado']}: {' vs '.join(c['valores'])} ({', '.join(c['fuentes'])})")
+        if not res["caminos"]:
+            print(f"Sin relaciones vigentes para {res['origen']}.")
+            return True
+        for camino in res["caminos"]:
+            tramo = " -> ".join(f"{a['origen']} --[{a['predicado']}]--> {a['destino']} ({a['fuente']})" for a in camino)
+            print(f"- {tramo}")
+        if res["incompleto"]:
+            print("[INCOMPLETO] Se alcanzo el presupuesto de recorrido.")
+        return True
+
+    return {"relaciones": _manejar, "relations": _manejar}
+
+
+_EXTENSIONES_CLI.append(_registrar_cli_relaciones_tipadas)
+
+
 def _related_line(rel: list[dict]) -> str:
     outs = [f"[{r['id']}] {r['titulo']}" for r in rel if r["dir"] == "->"]
     ins = [f"[{r['id']}] {r['titulo']}" for r in rel if r["dir"] == "<-"]
@@ -106,8 +240,13 @@ def _related_line(rel: list[dict]) -> str:
 
 
 def expand_doc(root: Path, doc_id: str, query: str = "", max_chars: int = 0) -> str:
+    t0 = time.perf_counter()
     with Ctx(root) as ctx:
-        return expand_ctx(ctx, doc_id, query, max_chars)
+        out = expand_ctx(ctx, doc_id, query, max_chars)
+    ok = not (out.startswith("No existe el id ") or out.startswith("El id "))
+    log_query(root, "expand", query, 1 if ok else 0, (time.perf_counter() - t0) * 1000.0,
+              "pasaje" if query else "completo", ids=[doc_id])
+    return out
 
 
 _PREMISA_RE = _lre(r"^\s*(?:[-*+]\s*)?\**\s*premisa falsa\s*\**\s*:")
@@ -225,9 +364,14 @@ def for_file_docs(root: Path, target_path: str, limit: int = 5, include_overturn
     return out
 
 
-def format_search_output(results: list[dict]) -> str:
+def format_search_output(results: list[dict], compacto: bool = True) -> str:
     if not results:
         return "Sin resultados."
+    tit_counts: dict[str, int] = {}
+    for r in results:
+        tn = (r.get("title") or "").strip().lower()
+        if tn:
+            tit_counts[tn] = tit_counts.get(tn, 0) + 1
     lines = []
     for r in results:
         flags = []
@@ -243,7 +387,21 @@ def format_search_output(results: list[dict]) -> str:
             flags.append(f"[ANULADA->{r['superseded_by']}]")
         flag_str = (" " + " ".join(flags)) if flags else ""
         sec_str = f" ({r['section']})" if r["section"] and r["section"] != r["title"] else ""
-        lines.append(f"{r['id']} | {r['kind']} | {r['title']}{sec_str}{flag_str}: {r['snippet']}")
+        if not compacto:
+            lines.append(f"{r['id']} | {r['kind']} | {r['title']}{sec_str}{flag_str}: {r['snippet']}")
+            continue
+        tit = (r.get("title") or "").strip()
+        necesita_apoyo = (
+            bool(r.get("cuarentena"))
+            or (tit.lower() in tit_counts and tit_counts[tit.lower()] > 1)
+            or (r.get("kind") == "decision" and len(tit.split()) <= 3)
+        )
+        apoyo_str = ""
+        if necesita_apoyo and r.get("snippet"):
+            sn = r["snippet"].strip()
+            apoyo = sn if r.get("cuarentena") else (sn[:65].rstrip() + ("..." if len(sn) > 65 else ""))
+            apoyo_str = f" — {apoyo}"
+        lines.append(f"{r['id']} | {r['kind']} | {r['title']}{sec_str}{apoyo_str}{flag_str}")
     return "\n".join(lines)
 
 

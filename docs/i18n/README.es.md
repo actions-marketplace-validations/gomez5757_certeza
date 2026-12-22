@@ -11,20 +11,24 @@ A diferencia de Mem0 (FastAPI + Postgres/pgvector + Neo4j) o Zep/Graphiti (servi
 - **Nube E2EE opcional y app de escritorio:** almacén cifrado `MEM3` (AES-256-GCM), app nativa Tauri v2, servidor de equipo autoalojado opcional (`certeza-server`) y puerta Git sin LLM (`certeza-puerta`).
 - **Proyectos técnicos y no técnicos:** repositorios de código, despachos, consultoría, operaciones o estudio.
 
-> Estado: **v1.1.0** de código abierto (MIT). CLI (`--lang es|en`) y aplicación de escritorio en español e inglés, más de 2.600 pruebas automatizadas y auditoría estática con Cloudflare `security-audit` y Google `mantis`.
+> Estado: **v1.2.1** de código abierto (MIT). CLI (`--lang es|en`, con alias en inglés en todos los comandos principales: `setup`/`init`, `start`, `status`, `cloud`, `connect`, `handover`, `view`, `health`, `pulse`, `ask-all`, etc.) y aplicación de escritorio en español e inglés, más de 2.600 pruebas automatizadas y auditoría estática con Cloudflare `security-audit` y Google `mantis`.
 
 ![Demo de abstención de certeza](../../docs/imagenes/abstencion-demo.gif)
 
-### Por qué certeza frente a Mem0, Zep/Graphiti y un `CLAUDE.md` suelto (2026)
+### Por qué certeza frente a Basic Memory, qmd, claude-mem, MemPalace y Mem0 (2026)
 
-| | **certeza** | **Mem0** | **Zep / Graphiti** | **`CLAUDE.md` a pelo** |
-| --- | --- | --- | --- | --- |
-| **Stack** | 1 archivo Python stdlib + SQLite FTS5 | FastAPI + Postgres/pgvector + Neo4j | Servidor de grafos / nube | Archivo plano |
-| **Dependencias obligatorias** | **0** (extras opcionales ONNX/nube) | BD + vector + grafo | BD de grafos + LLM | 0 |
-| **Abstención si falta el dato** | **Nativa** (recibos verificables, 91,3 % no-engaño en Duro v2) | Top-k vectorial (siempre devuelve trozos) | Recuperación grafo/vector | Depende del contexto del LLM |
-| **Coste fijo de arranque** | **≤ 12 KB** (~3k tokens) + 130–170 tok/acierto | Llamadas API / extracción por consulta | Llamadas al grafo por consulta | Crece sin control |
-| **Editable por personas** | Markdown + JSONL (compatible con Obsidian) | Registros en BD | Nodos/aristas de grafo | Markdown |
-| **Privacidad / sin red** | `air-gapped` por código + `MEM3` E2EE | Autoalojado o nube | Autoalojado o nube | Solo local |
+| | **certeza** | **Basic Memory** | **qmd** | **claude-mem** | **MemPalace** | **Mem0** |
+| --- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Archivos planos legibles** | Markdown + JSONL | Markdown + wikilinks | MD solo lectura | BD local | ChromaDB | Postgres/Neo4j |
+| **0 dependencias y 0 daemons** | **Sí** (Python stdlib) | No | No (Node+GGUF) | No (daemon) | No | No |
+| **Abstención sin LLM** | **Sí** (91,3 % no-engaño en Duro v2) | No | No | No | No | No |
+| **Cadenas de decisiones (`supersede`)** | **Sí** (sin fugas) | No | No | No | No | Parcial |
+| **Nube E2EE en almacén propio** | **Sí** (`MEM3` + `air-gapped`) | Gestionada | No | No | No | No |
+| **Captura pasiva en segundo plano** | No | No | No | **Sí** | **Sí** | **Sí** |
+| **Proyectos no técnicos** | **Sí** (de primera clase) | Sí | Sí | Enfocado a código | General | SDK de apps |
+| **Benchmarks públicos (LME_S / LoCoMo)** | **96,6 % / 93,8 % R@5** (0 $, sin LLM; 86,7 % abst.) | Solo harness | No publicados | No publicados | **96,6 % R@5 / 88,9 % R@10** (0 $, sin LLM) | **66,9–68,5 %** LoCoMo (juez LLM)* |
+
+*\*Las cifras de solo recuperación (`R@5`/`R@10`, 0 $, sin LLM) y las de extremo a extremo con juez LLM miden cosas distintas y no se comparan cifra a cifra. Comparativa completa, notas sobre Zep/Graphiti, metodología de benchmarks y cuándo elegir otra herramienta en [docs/comparison.md](../comparison.md).*
 
 ![Aplicación de escritorio certeza](../../docs/imagenes/app-oscuro.png)
 
@@ -68,10 +72,12 @@ python ~/certeza/certeza.py mcp-config --client cursor --carpeta ~/ruta/a/tu-pro
 
 Imprime solo el fragmento JSON para ese cliente (el archivo de destino sale por stderr). El servidor es un proceso local `stdio` sin dependencias extra: por defecto ofrece `ask` y `expand` (221 tokens de definiciones), `--write` añade un `decide` idempotente y `--lectura alias=RUTA` añade `ask_todos` y `pulso` de solo lectura sobre otros proyectos. Habla MCP de `2024-11-05` a `2025-11-25` (con saludo) y `2026-07-28` (metadatos por petición, `server/discover`). Las herramientas no aceptan rutas; solo se indexan fuentes de `memoria/`, en un índice privado en memoria, sin seguir enlaces y sin nada que parezca una clave. Usado en solo lectura, no escribe nada en tu proyecto. `ask` entrega lo mismo que la CLI: la respuesta, `[VERIFICA]` con su alternativa y hasta 5 candidatos de zona gris con sus marcas de vigencia. Medido en el duro v2 (A/B pareado 48591295931), un cliente MCP llega al mismo techo que la CLI (86,2 %, 0 preguntas distintas) con 130,3 tokens por acierto.
 
-### Qué incluye la v1.1.0
+### Qué incluye la v1.2.0
 
-- **Rendimiento extremo y menor huella (nuevo en v1.1.0):** arranque CLI léxico en ~55 ms, `ask-todos` federado 11,5× más rápido, indexado 7× más rápido, embeddings paralelos 3,56× más rápidos, −79 % de RAM en el worker semántico (~340 MB con ONNX mmap), −1,24 GB en caché de modelos, vectores Q8 y mayor precisión en paráfrasis, trampas y Recall@5 con 0 regresiones.
-- **Catálogo de skills bajo demanda (nuevo en v1.1.0):** CLI `certeza skills` y herramienta MCP `buscar_skill` para buscar y cargar skills especializadas en `~/.agents/skills-catalogo` solo cuando hacen falta, manteniendo el arranque ≤ 12 KB.
+- **Búsqueda compacta de 5 líneas y medición de uso real (nuevo en v1.2.0):** `search` léxico en 5 líneas limpias por defecto (~31 % menos coste real en sesión con el mismo techo de aciertos, y apoyo corto automático en títulos cortos o repetidos), títulos visibles en alternativas de `ask` y seguimiento local de aperturas y re-búsquedas en `mem.py stats` (sin guardar texto privado).
+- **Captura continua, lecciones al arranque y carpetas externas (nuevo en v1.2.0):** borradores cifrados, `[LECCIONES VIGENTES]` al arrancar, consulta de carpetas externas, relaciones temporales, perfiles de usuario y alias completos en inglés en la CLI.
+- **Rendimiento extremo y menor huella (v1.1.0):** arranque CLI léxico en ~55 ms, `ask-todos` federado 11,5× más rápido, indexado 7× más rápido, embeddings paralelos 3,56× más rápidos, −79 % de RAM en el worker semántico (~340 MB con ONNX mmap), −1,24 GB en caché de modelos, vectores Q8 y mayor precisión en paráfrasis, trampas y Recall@5 con 0 regresiones.
+- **Catálogo de skills bajo demanda (v1.1.0):** CLI `certeza skills` y herramienta MCP `buscar_skill` para buscar y cargar skills especializadas en `~/.agents/skills-catalogo` solo cuando hacen falta, manteniendo el arranque ≤ 12 KB.
 
 - **App de escritorio y modo equipo (`app/`):** aplicación nativa con Tauri v2 + React + CodeMirror 6 (y modo web servido por `certeza-server` en `/app`) con 6 pantallas — Notas, Bandeja de revisión, Preguntas, Acuerdos/Decisiones, Privacidad y AEPD, y Conectar IAs —, selector rápido de proyectos, preservación byte a byte del Markdown (compatible con Obsidian), CSP estricta y cero recursos externos.
 - **Privacidad y cumplimiento:** modos `air-gapped` / `privado` / `equipo` aplicados por código, llavero cifrado `MEM3` con rotación de clave, kit de recuperación de 24 palabras BIP-39 + Shamir k-de-n, borrado criptográfico por cliente con certificado, procedencia y cuarentena (`cuarentena` / `verificada`), recibos verificables (`--recibo`), registro de accesos MCP e informe técnico AEPD.

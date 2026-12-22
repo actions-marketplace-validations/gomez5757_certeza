@@ -213,7 +213,7 @@ for _lang, _msgs in MENSAJES_NUBE_CLI.items():
 
 
 def registrar(sub) -> None:
-    p = sub.add_parser("nube", help=i18n.t("nube.cli.ayuda_comando"))
+    p = sub.add_parser("nube", aliases=["cloud"], help=i18n.t("nube.cli.ayuda_comando"))
     p.add_argument("accion", choices=["estado", "configurar", "proteger", "vincular", "manifiesto", "subir", "sync",
                                         "bajar", "resolver", "liberar-cuarentena", "historial", "restaurar",
                                         "subir-modelos",

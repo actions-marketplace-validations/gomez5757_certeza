@@ -10,7 +10,7 @@ from visor.generar import escribir
 
 
 def registrar(sub) -> None:
-    p = sub.add_parser("ver", help="Genera un visor HTML de la memoria (un archivo, sin scripts ni red)")
+    p = sub.add_parser("ver", aliases=["view"], help="Genera un visor HTML de la memoria (un archivo, sin scripts ni red)")
     p.add_argument("--carpeta", default=".")
     p.add_argument("--salida", default="", help="Archivo HTML de salida (por defecto memoria/.mem/visor.html)")
     p.add_argument("--sin-abrir", action="store_true", help="No abre el navegador al terminar")

@@ -46,7 +46,7 @@ from starlette.requests import Request
 from starlette.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from starlette.routing import Route
 
-from . import auditoria, mcp_http, trabajo
+from . import auditoria, mcp_http, perfiles, trabajo
 from .acceso import (ConfigJWT, Control, Principal, SinAcceso, ValidadorJWT, autenticar, credencial, ip_cliente,
                      metadatos_recurso, origen_permitido, red_confiable)
 from .cuotas import CuotaExcedida, Cuotas, coste_ask
@@ -623,6 +623,46 @@ def crear_app(cfg: Config | None = None, ui_dir: str | Path | None = None) -> St
             estado["grupo"].cerrar()
             estado["grupo"] = None
 
+    @con_acceso(escritura=True)
+    async def user_remember(request: Request, p: Principal) -> Response:
+        datos = await json_de(request)
+        uid = request.path_params["user_id"]
+        try:
+            res = await asyncio.to_thread(
+                perfiles.remember, cfg.datos, p.espacio, uid,
+                clave=datos.get("clave", ""), valor=datos.get("valor", ""),
+                nota=datos.get("nota", ""), procedencia=datos.get("procedencia") or identidad(p),
+                expected_version=datos.get("expected_version"),
+            )
+            return JSONResponse(res)
+        except perfiles.ErrorPerfil as exc:
+            return _error(exc.code, exc.detalle)
+
+    @con_acceso()
+    async def user_ask(request: Request, p: Principal) -> Response:
+        datos = await json_de(request)
+        uid = request.path_params["user_id"]
+        try:
+            res = await asyncio.to_thread(
+                perfiles.ask_perfil, cfg.datos, p.espacio, uid,
+                q=datos.get("q", ""), clave=datos.get("clave", ""),
+                alts=list(datos.get("alt") or []),
+            )
+            return JSONResponse(res)
+        except perfiles.ErrorPerfil as exc:
+            return _error(exc.code, exc.detalle)
+
+    @con_acceso(escritura=True)
+    async def user_delete(request: Request, p: Principal) -> Response:
+        uid = request.path_params["user_id"]
+        try:
+            res = await asyncio.to_thread(
+                perfiles.borrar_perfil, cfg.datos, p.espacio, uid, actor=identidad(p),
+            )
+            return JSONResponse(res)
+        except perfiles.ErrorPerfil as exc:
+            return _error(exc.code, exc.detalle)
+
     rutas = [
         Route("/app", ui, methods=["GET"]),
         Route("/app/{ruta:path}", ui, methods=["GET"]),
@@ -639,6 +679,9 @@ def crear_app(cfg: Config | None = None, ui_dir: str | Path | None = None) -> St
         Route("/v1/confirmar", confirmar, methods=["POST"]),
         Route("/v1/exportar", exportar, methods=["GET"]),
         Route("/v1/importar", importar, methods=["POST"]),
+        Route("/v1/users/{user_id}/remember", user_remember, methods=["POST"]),
+        Route("/v1/users/{user_id}/ask", user_ask, methods=["POST"]),
+        Route("/v1/users/{user_id}", user_delete, methods=["DELETE"]),
         Route("/mcp", mcp, methods=["POST"]),
         Route("/.well-known/oauth-protected-resource", recurso_protegido, methods=["GET"]),
         Route("/.well-known/oauth-protected-resource/mcp", recurso_protegido, methods=["GET"]),

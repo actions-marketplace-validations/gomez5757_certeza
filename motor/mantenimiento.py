@@ -60,24 +60,88 @@ def confirm_note(root: Path, note_ref: str, autor: str = "") -> str:
             + ")" + (": sale de la cuarentena." if en_cuarentena else "."))
 
 
-def inbox_add(root: Path, agent: str, section: str, text: str) -> Path:
+class EstadoEnConflicto(DecisionError):
+    """estado.md cambio desde la revision leida; releer antes de guardar."""
+
+    def __init__(self, actual_rev: str, esperado: str = ""):
+        self.actual_rev = actual_rev
+        self.esperado = esperado
+        super().__init__(f"Conflicto de revision en estado.md (esperada={esperado or '-'}, actual={actual_rev or '-'})")
+
+
+def estado_revision(root: Path) -> str:
+    """Revision SHA-256 de los bytes exactos de memoria/estado.md, o '' si no existe."""
+    import hashlib
+
+    estado_path = root / "memoria" / "estado.md"
+    if not estado_path.exists():
+        return ""
+    return hashlib.sha256(estado_path.read_bytes()).hexdigest()
+
+
+def update_state(root: Path, content: str, expected_rev: str, *, allow_create: bool = False) -> dict:
+    """Sustitucion condicional y atomica de memoria/estado.md (If-Match por SHA-256 de bytes)."""
+    import hashlib
+
+    if not isinstance(content, str):
+        raise ValueError("El contenido de estado.md debe ser texto.")
+    if secret_lines(content.replace("\x00", "")):
+        raise ValueError("estado.md parece contener un secreto o clave; bloqueado.")
+    raw = content.encode("utf-8")
+    tope = LIMITES["memoria/estado*.md"]
+    if len(raw) > tope:
+        raise ValueError(f"estado.md supera el limite de {tope} bytes ({len(raw)} bytes).")
+    estado_path = root / "memoria" / "estado.md"
+    with lock_for(root, "datos"):
+        if not estado_path.exists():
+            if not allow_create:
+                raise FileNotFoundError("memoria/estado.md no existe (usa allow_create=True para crearlo).")
+            actual_rev = ""
+        else:
+            actual_rev = hashlib.sha256(estado_path.read_bytes()).hexdigest()
+        if (expected_rev or "") != actual_rev:
+            raise EstadoEnConflicto(actual_rev, expected_rev or "")
+        write_atomic(estado_path, raw)
+        nueva_rev = hashlib.sha256(raw).hexdigest()
+    return {"ok": True, "revision": nueva_rev, "bytes": len(raw)}
+
+
+def inbox_add(root: Path, agent: str, section: str, text: str, *, op_id: str = "") -> Path:
     import secrets
 
+    limpio = text.strip()
+    if secret_lines(limpio.replace("\x00", "")):
+        raise ValueError("El aviso parece contener un secreto o clave; bloqueado.")
     inbox_dir = mem_dir(root) / "inbox"
     safe_agent = re.sub(r"[^a-zA-Z0-9_-]", "", agent) or "agente"
     safe_section = re.sub(r"[\r\n]+", " ", section).strip() or "General"
+    safe_op = re.sub(r"[^a-zA-Z0-9_-]", "", op_id)[:64] if op_id else ""
+    if safe_op:
+        fname = f"op-{safe_agent}-{safe_op}.md"
+        p = inbox_dir / fname
+        content = (f"---\nagent: {safe_agent}\nsection: {safe_section}\ndate: {time.strftime('%Y-%m-%d')}\n"
+                   f"op_id: {safe_op}\n---\n{limpio}\n")
+        with lock_for(root, "datos"):
+            if p.exists():
+                prev_meta, prev_body = parse_frontmatter(read_text_strict(p)[0])
+                if prev_body.strip() == limpio and prev_meta.get("section", "General") == safe_section:
+                    return p
+                raise ClaveEnConflicto(f"op_id '{safe_op}' ya se uso con otro contenido.")
+            write_atomic(p, content)
+        return p
     fname = f"{time.strftime('%Y%m%d-%H%M%S')}-{safe_agent}-{os.getpid()}-{secrets.token_hex(3)}.md"
-    content = f"---\nagent: {safe_agent}\nsection: {safe_section}\ndate: {time.strftime('%Y-%m-%d')}\n---\n{text.strip()}\n"
+    content = f"---\nagent: {safe_agent}\nsection: {safe_section}\ndate: {time.strftime('%Y-%m-%d')}\n---\n{limpio}\n"
     p = inbox_dir / fname
     write_atomic(p, content)  # el temporal no acaba en .md, asi que flush nunca lee medio archivo
     return p
 
 
 def inbox_flush(root: Path) -> int:
-    """Integra los avisos en estado.md. Idempotente: si se corta a medias, no duplica."""
+    """Integra los avisos en estado.md respetando el limite UTF-8 de 4 KB y sin perder lo que no quepa."""
     inbox_dir = mem_dir(root) / "inbox"
     if not inbox_dir.exists():
         return 0
+    tope = LIMITES["memoria/estado*.md"]
     with lock_for(root, "datos"):
         files = sorted(inbox_dir.glob("*.md"))
         if not files:
@@ -86,19 +150,69 @@ def inbox_flush(root: Path) -> int:
         # Lectura estricta: si estado.md o un aviso no estan en UTF-8 se aborta sin tocar nada.
         estado = read_text_strict(estado_path)[0] if estado_path.exists() else "# Estado\n"
         present = {l.strip() for l in estado.splitlines()}
-        nuevas = []
+        marker = "## Avisos de chats paralelos"
+        base = estado.rstrip()
+        sep = "\n" if marker in estado else f"\n\n{marker}\n"
+        base_bytes = len((base + sep + "\n").encode("utf-8"))
+        nuevas: list[str] = []
+        aceptados: list[Path] = []
+        usados = base_bytes
         for f in files:
-            meta, body = parse_frontmatter(read_text_strict(f)[0])
+            raw_txt = read_text_strict(f)[0]
+            if secret_lines(raw_txt.replace("\x00", "")):
+                continue  # aviso con posible secreto: nunca entra a estado.md
+            meta, body = parse_frontmatter(raw_txt)
             line = f"- [{meta.get('date', time.strftime('%Y-%m-%d'))} · {meta.get('agent', 'agente')} · {meta.get('section', 'General')}] {' '.join(body.split())}"
-            if line.strip() not in present and line not in nuevas:
-                nuevas.append(line)
+            if line.strip() in present or line in nuevas:
+                aceptados.append(f)
+                continue
+            extra = len((line + "\n").encode("utf-8"))
+            if usados + extra > tope:
+                break  # conserva el resto en inbox/ sin truncar estado.md
+            nuevas.append(line)
+            aceptados.append(f)
+            usados += extra
         if nuevas:
-            marker = "## Avisos de chats paralelos"
-            sep = "\n" if marker in estado else f"\n\n{marker}\n"
-            write_atomic(estado_path, estado.rstrip() + sep + "\n".join(nuevas) + "\n")
-        for f in files:
+            write_atomic(estado_path, base + sep + "\n".join(nuevas) + "\n")
+        for f in aceptados:
             f.unlink(missing_ok=True)
-    return len(files)
+    return len(aceptados)
+
+
+def _registrar_cli_mantenimiento_concurrencia(sub, parsers):
+    if "inbox-add" in parsers:
+        parsers["inbox-add"].add_argument("--op-id", default="", help="Clave idempotente opcional por emisor")
+    p_rev = sub.add_parser("state-rev", help="Devuelve la revision SHA-256 exacta de memoria/estado.md")
+    p_rev.add_argument("--json", action="store_true")
+    p_up = sub.add_parser("update-state", help="Actualiza memoria/estado.md solo si coincide la revision esperada")
+    p_up.add_argument("--expected-rev", required=True)
+    p_up.add_argument("--text", default="")
+    p_up.add_argument("--file", default="")
+    p_up.add_argument("--allow-create", action="store_true")
+    p_up.add_argument("--json", action="store_true")
+
+    def _manejar_inbox(root, args):
+        if getattr(args, "op_id", ""):
+            p = inbox_add(root, args.agent, args.section, args.text, op_id=args.op_id)
+            print(f"Aviso guardado en {p.name}")
+            return True
+        return False
+
+    def _manejar_rev(root, args):
+        rev = estado_revision(root)
+        print(json.dumps({"revision": rev}, ensure_ascii=False) if args.json else rev)
+        return True
+
+    def _manejar_up(root, args):
+        contenido = Path(args.file).read_text(encoding="utf-8") if args.file else args.text
+        res = update_state(root, contenido, args.expected_rev, allow_create=args.allow_create)
+        print(json.dumps(res, ensure_ascii=False) if args.json else f"OK {res['revision']} ({res['bytes']} B)")
+        return True
+
+    return {"inbox-add": _manejar_inbox, "state-rev": _manejar_rev, "update-state": _manejar_up}
+
+
+_EXTENSIONES_CLI.append(_registrar_cli_mantenimiento_concurrencia)
 
 
 def boot_check(root: Path) -> dict:
@@ -585,5 +699,84 @@ def lint_project(root: Path, fast: bool = False) -> list[str]:
         avisos.extend(find_missing_referenced_paths(root, cfg))
         avisos.extend(r["aviso"] for r in notas_fuente_cambiada(root))
     return avisos
+
+
+def _avisos_continuidad_y_lecciones(root: Path) -> list[str]:
+    """Entrega continuidad reciente (borradores <7d), avisos de captura y lecciones vigentes al arrancar."""
+    out: list[str] = []
+    mem = root / "memoria"
+
+    # 1. Lecciones vigentes (para que session-start las entregue siempre)
+    lecc = mem / "lecciones.md"
+    if lecc.is_file():
+        reales = [
+            ln.strip()
+            for ln in read_text(lecc).splitlines()
+            if re.match(r"^\s*-\s*20\d{2}-\d{2}-\d{2}", ln)
+        ]
+        if reales:
+            bloque_l = "\n".join(reales[-8:])
+            if len(bloque_l) > 800:
+                bloque_l = bloque_l[:797].rstrip() + "..."
+            out.append("[LECCIONES VIGENTES]\n" + bloque_l)
+
+    # 2. Continuidad reciente desde memoria/.mem/borradores/ (TTL 7 dias)
+    bdir = mem / ".mem" / "borradores"
+    if bdir.is_dir():
+        limite = time.time() - 7 * 86400
+        eventos: list[dict] = []
+        pendientes = 0
+        for p in sorted(bdir.glob("*.jsonl")):
+            try:
+                if p.stat().st_mtime < limite:
+                    continue
+                for ln in read_text(p).splitlines():
+                    if not ln.strip():
+                        continue
+                    ev = json.loads(ln)
+                    eventos.append(ev)
+                    if not ev.get("limpiado"):
+                        pendientes += 1
+            except Exception:
+                continue
+        if eventos:
+            eventos.sort(key=lambda e: str(e.get("ts") or ""))
+            usr = [e for e in eventos if e.get("rol") == "usuario"][-4:]
+            tec = [e for e in eventos if e.get("rol") in ("herramienta", "subagente")][-3:]
+            lineas = ["[CONTINUIDAD RECIENTE (provisional, sin confirmar como oficial)]"]
+            for e in usr:
+                hora = str(e.get("ts", ""))[11:16] or str(e.get("ts", ""))[:10]
+                lineas.append(f"- {hora} [{e.get('origen', '?')}] {str(e.get('texto', ''))[:180]}")
+            for e in tec:
+                hora = str(e.get("ts", ""))[11:16] or str(e.get("ts", ""))[:10]
+                lineas.append(f"- {hora} [{e.get('origen', '?')}/pista] {str(e.get('texto', ''))[:150]}")
+            out.append("\n".join(lineas))
+        if pendientes:
+            out.append(
+                f"[CAPTURA] {pendientes} evento(s) reciente(s) pendientes de pasar a limpio "
+                "(ejecuta: python ~/certeza/certeza.py capturar limpiar --carpeta .)"
+            )
+
+    # 3. Contradicciones esperando confirmacion
+    cpath = mem / ".mem" / "contradicciones.jsonl"
+    if cpath.is_file():
+        abiertas = 0
+        for ln in read_text(cpath).splitlines():
+            if not ln.strip():
+                continue
+            try:
+                if json.loads(ln).get("estado", "abierta") == "abierta":
+                    abiertas += 1
+            except Exception:
+                continue
+        if abiertas:
+            out.append(
+                f"[CAPTURA] {abiertas} contradiccion(es) con decisiones vigentes esperando tu confirmacion "
+                "(certeza capturar resolver <id> aprobar|descartar)"
+            )
+    return out
+
+
+_AL_ARRANCAR.append(_avisos_continuidad_y_lecciones)
 
 

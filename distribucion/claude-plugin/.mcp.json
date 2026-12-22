@@ -2,7 +2,7 @@
   "mcpServers": {
     "certeza": {
       "command": "uvx",
-      "args": ["--from", "certeza==1.1.0", "certeza-mcp"]
+      "args": ["--from", "certeza==1.2.1", "certeza-mcp"]
     }
   }
 }

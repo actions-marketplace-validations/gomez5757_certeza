@@ -2,8 +2,8 @@
 
 Al empezar ejecuta `python memoria/mem.py arranque`: avisos, estado y lecciones. Claude Code ya lo lanza.
 **Antes de abrir notas enteras, proponer algo ya decidido o editar un archivo**, usa el buscador local:
-- `python memoria/mem.py ask "<tema>"`: la frase del mejor resultado y los ids siguientes; con `[VERIFICA]`/`[ZONA GRIS]`, compruébala o no consta. Con sinónimos, añade `--alt "<otra forma>"`.
-- `mem.py search "<tema>" --limit 5` y `mem.py expand <id> --query "<tema>"` para comparar opciones.
+- `python memoria/mem.py search "<tema>"` (5 líneas compactas; `--limit 8`, `--con-fragmento`) y `expand <id> --query "<tema>"`.
+- `python memoria/mem.py ask "<tema>"`: respuesta directa con alternativas tituladas; con `[VERIFICA]`/`[ZONA GRIS]`, compruébala o no consta (`--alt` con sinónimos).
 - `mem.py for-file "<ruta>"` antes de tocar código.
 - `python memoria/mem.py decide` y `supersede <id>` para decisiones (solo se sustituye la vigente; con `--responde-a`, o `Responde a:` en notas, se hallan con otras palabras). `mem.py confirm <nota.md>` renueva una nota `[REVISAR]`.
 - `mem.py estado`: cambios sin subir a la nube o conflictos.

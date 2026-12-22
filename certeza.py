@@ -1363,26 +1363,26 @@ def main() -> None:
     sub = ap.add_subparsers(dest="cmd", required=True, metavar="COMANDO")
 
     comandos.registrar(sub, "montar")
-    p_r = sub.add_parser("registrar", help=i18n.t("cli.ayuda.registrar"))
+    p_r = sub.add_parser("registrar", aliases=["register"], help=i18n.t("cli.ayuda.registrar"))
     p_r.add_argument("carpeta")
     p_r.add_argument("--tipo", choices=["auto", "codigo", "general"], default="auto")
-    sub.add_parser("listar", help=i18n.t("cli.ayuda.listar"))
+    sub.add_parser("listar", aliases=["list"], help=i18n.t("cli.ayuda.listar"))
 
-    p_p = sub.add_parser("propagar", help=i18n.t("cli.ayuda.propagar"))
+    p_p = sub.add_parser("propagar", aliases=["propagate"], help=i18n.t("cli.ayuda.propagar"))
     p_p.add_argument("--proyecto", default="")
     p_p.add_argument("--sin-hooks", action="store_true", help=i18n.t("cli.ayuda.propagar.sin_hooks"))
     p_p.add_argument("--con-hooks", action="store_true", help=argparse.SUPPRESS)
     p_p.add_argument("--con-skills", action="store_true", help=i18n.t("cli.ayuda.propagar.con_skills"))
     p_p.add_argument("--con-reglas", action="store_true", help=i18n.t("cli.ayuda.propagar.con_reglas"))
     p_p.add_argument("--dry-run", action="store_true")
-    sub.add_parser("propagar-skills", help=i18n.t("cli.ayuda.propagar_skills")).add_argument("--dry-run", action="store_true")
-    sub.add_parser("propagar-reglas", help=i18n.t("cli.ayuda.propagar_reglas")).add_argument("--dry-run", action="store_true")
+    sub.add_parser("propagar-skills", aliases=["propagate-skills"], help=i18n.t("cli.ayuda.propagar_skills")).add_argument("--dry-run", action="store_true")
+    sub.add_parser("propagar-reglas", aliases=["propagate-rules"], help=i18n.t("cli.ayuda.propagar_reglas")).add_argument("--dry-run", action="store_true")
 
     comandos.registrar(sub, "doctor")
     p_es = sub.add_parser("estado", aliases=["status"], help=i18n.t("ayuda.estado"))
     p_es.add_argument("carpeta", nargs="?", default=".", help=i18n.t("ayuda.estado.carpeta"))
     p_es.add_argument("--json", action="store_true")
-    p_ev =sub.add_parser("evaluar", help=i18n.t("cli.ayuda.evaluar"))
+    p_ev = sub.add_parser("evaluar", aliases=["eval", "evaluate"], help=i18n.t("cli.ayuda.evaluar"))
     for f in ("--benchmark", "--anti-overfit", "--federado", "--todos", "--json"):
         p_ev.add_argument(f, action="store_true")
     p_ev.add_argument("--proyecto", default="")
@@ -1403,7 +1403,7 @@ def main() -> None:
     p_at.add_argument("--timeout", type=float, default=15.0, help=i18n.t("cli.ayuda.ask_todos.timeout"))
     p_at.add_argument("--json", action="store_true")
 
-    p_sem = sub.add_parser("instalar-semantico", help=i18n.t("cli.ayuda.instalar_semantico"))
+    p_sem = sub.add_parser("instalar-semantico", aliases=["install-semantic"], help=i18n.t("cli.ayuda.instalar_semantico"))
     p_sem.add_argument("--perfil", choices=["completo", "ligero", "jina-nc"], default="completo")
     p_sem.add_argument("--estado", action="store_true")
     p_sem.add_argument("--verificar", action="store_true", help=i18n.t("cli.ayuda.instalar_semantico.verificar"))
@@ -1411,7 +1411,7 @@ def main() -> None:
 
     comandos.registrar(sub, "nube")
 
-    p_i = sub.add_parser("ingerir", help=i18n.t("cli.ayuda.ingerir"))
+    p_i = sub.add_parser("ingerir", aliases=["ingest"], help=i18n.t("cli.ayuda.ingerir"))
     p_i.add_argument("accion", choices=["analizar", "preparar", "aplicar", "deshacer", "estado"])
     p_i.add_argument("objetivo", nargs="?", default="", help=i18n.t("cli.ayuda.ingerir.objetivo"))
     p_i.add_argument("--carpeta", default=".", help=i18n.t("cli.ayuda.ingerir.carpeta"))
@@ -1426,7 +1426,7 @@ def main() -> None:
     p_i.add_argument("--dry-run", action="store_true")
     p_i.add_argument("--json", action="store_true", help=i18n.t("cli.ayuda.ingerir.json"))
 
-    p_c = sub.add_parser("consolidar", help=i18n.t("cli.ayuda.consolidar"))
+    p_c = sub.add_parser("consolidar", aliases=["consolidate"], help=i18n.t("cli.ayuda.consolidar"))
     p_c.add_argument("--carpeta", default=".")
     grupo_c = p_c.add_mutually_exclusive_group()
     grupo_c.add_argument("--preparar", action="store_true", help=i18n.t("cli.ayuda.consolidar.preparar"))
@@ -1443,17 +1443,23 @@ def main() -> None:
     m = motor()
     try:
         m.politica_activar(*_raices_politica(args))
-        if args.cmd == "nube" and args.accion not in _NUBE_LOCAL:
+        if args.cmd in ("nube", "cloud") and args.accion not in _NUBE_LOCAL:
             m.politica_exigir_red(f"la nube ({args.accion})")  # air-gapped: antes de leer config ni credenciales
         if comandos.despachar(args):
             return
         {
-            "registrar": cmd_registrar, "listar": cmd_listar, "propagar": cmd_propagar,
-            "propagar-skills": cmd_propagar_skills, "propagar-reglas": cmd_propagar_reglas,
-            "estado": cmd_estado, "status": cmd_estado, "evaluar": cmd_evaluar,
-            "pulso": cmd_pulso, "pulse": cmd_pulso, "ask-todos": cmd_ask_todos, "buscar-todos": cmd_ask_todos,
-            "ask-all": cmd_ask_todos, "instalar-semantico": cmd_instalar_semantico,
-            "ingerir": cmd_ingerir, "consolidar": cmd_consolidar,
+            "registrar": cmd_registrar, "register": cmd_registrar,
+            "listar": cmd_listar, "list": cmd_listar,
+            "propagar": cmd_propagar, "propagate": cmd_propagar,
+            "propagar-skills": cmd_propagar_skills, "propagate-skills": cmd_propagar_skills,
+            "propagar-reglas": cmd_propagar_reglas, "propagate-rules": cmd_propagar_reglas,
+            "estado": cmd_estado, "status": cmd_estado,
+            "evaluar": cmd_evaluar, "eval": cmd_evaluar, "evaluate": cmd_evaluar,
+            "pulso": cmd_pulso, "pulse": cmd_pulso,
+            "ask-todos": cmd_ask_todos, "buscar-todos": cmd_ask_todos, "ask-all": cmd_ask_todos,
+            "instalar-semantico": cmd_instalar_semantico, "install-semantic": cmd_instalar_semantico,
+            "ingerir": cmd_ingerir, "ingest": cmd_ingerir,
+            "consolidar": cmd_consolidar, "consolidate": cmd_consolidar,
         }[args.cmd](args)
     except m.politica_ErrorRed as exc:
         print(f"[BLOQUEADO] {exc}", file=sys.stderr)
@@ -1474,7 +1480,7 @@ def _raices_politica(args) -> list:
         if getattr(args, "proyecto", ""):
             p = registro.buscar_proyecto(args.proyecto)
             raices += [p["ruta"]] if p and p.get("ruta") else []
-        if args.cmd == "nube" and getattr(args, "todos", False):
+        if args.cmd in ("nube", "cloud") and getattr(args, "todos", False):
             raices += [p["ruta"] for p in registro.cargar_proyectos() if p.get("ruta")]
     except (registro.RegistroError, OSError, ValueError):
         pass  # el propio comando dara el error del registro

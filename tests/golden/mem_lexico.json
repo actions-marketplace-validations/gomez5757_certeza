@@ -17,7 +17,7 @@
         "cuota mensual"
       ],
       "codigo": 0,
-      "stdout": "[VERIFICA] [not-93c2900a2ca9] cuotas: La cuota mensual de la API es de 5000 peticiones por cuenta. | +not-c6b549c5c5db\n",
+      "stdout": "[VERIFICA] [not-93c2900a2ca9] cuotas: La cuota mensual de la API es de 5000 peticiones por cuenta. | +not-c6b549c5c5db (cuotas-dos)\n",
       "stderr": ""
     },
     "ask-sin-resultados": {
@@ -35,7 +35,7 @@
         "cuota"
       ],
       "codigo": 0,
-      "stdout": "not-93c2900a2ca9 | nota | cuotas: La cuota mensual de la API es de 5000 peticiones por cuenta.\nnot-c6b549c5c5db | nota | cuotas-dos: La cuota mensual de la API para cuentas de equipo es de 20000 peticiones.\n",
+      "stdout": "not-93c2900a2ca9 | nota | cuotas\nnot-c6b549c5c5db | nota | cuotas-dos\n",
       "stderr": ""
     },
     "expand-cuota": {
@@ -61,7 +61,7 @@
         "arranque"
       ],
       "codigo": 0,
-      "stdout": "OK: memoria al dia (sin conflictos ni avisos).\n\n===== memoria/estado.md =====\n# Estado\n\n## En curso\n- Migrar la facturacion a la nueva API.\n\n===== memoria/lecciones.md =====\n# Lecciones\n\n- 2026-11-02: Revisar el umbral antes de publicar.\n",
+      "stdout": "AVISO MEMORIA:\n[LECCIONES VIGENTES]\n- 2026-11-02: Revisar el umbral antes de publicar.\n\n===== memoria/estado.md =====\n# Estado\n\n## En curso\n- Migrar la facturacion a la nueva API.\n\n===== memoria/lecciones.md =====\n# Lecciones\n\n- 2026-11-02: Revisar el umbral antes de publicar.\n",
       "stderr": ""
     },
     "arranque-solo-avisos": {
@@ -70,7 +70,7 @@
         "--solo-avisos"
       ],
       "codigo": 0,
-      "stdout": "OK: memoria al dia.\n",
+      "stdout": "AVISO MEMORIA:\n[LECCIONES VIGENTES]\n- 2026-11-02: Revisar el umbral antes de publicar.\n",
       "stderr": ""
     }
   }

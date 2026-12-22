@@ -11,20 +11,24 @@ Unlike Mem0 (FastAPI + Postgres/pgvector + Neo4j) or Zep/Graphiti (graph server/
 - **Optional E2EE cloud & desktop app:** `MEM3` AES-256-GCM encrypted vault, native Tauri v2 desktop app, optional self-hosted team server (`certeza-server`), and zero-LLM Git PR gate (`certeza-puerta`).
 - **Technical and non-technical projects:** code repos, law/consulting case files, operations or study folders.
 
-> Status: **v1.1.0** open-source release (MIT). Full Spanish/English CLI (`--lang en|es`) and desktop UI, 2,600+ automated tests, and statically audited with Cloudflare `security-audit` and Google `mantis` threat-modeling.
+> Status: **v1.2.1** open-source release (MIT). Full Spanish/English CLI (`--lang en|es`, with English aliases for all major commands: `setup`/`init`, `start`, `status`, `cloud`, `connect`, `handover`, `view`, `health`, `pulse`, `ask-all`, etc.) and desktop UI, 2,600+ automated tests, and statically audited with Cloudflare `security-audit` and Google `mantis` threat-modeling.
 
 ![certeza abstention demo](docs/imagenes/abstencion-demo.gif)
 
-### Why certeza vs Mem0, Zep/Graphiti, and raw `CLAUDE.md` (2026)
+### Why certeza vs Basic Memory, qmd, claude-mem, MemPalace, and Mem0 (2026)
 
-| | **certeza** | **Mem0** | **Zep / Graphiti** | **Raw `CLAUDE.md`** |
-| --- | --- | --- | --- | --- |
-| **Runtime stack** | 1 Python stdlib file + SQLite FTS5 | FastAPI + Postgres/pgvector + Neo4j | Graph server / cloud service | Flat text file |
-| **Mandatory dependencies** | **0** (optional ONNX/cloud extras) | Database + vector + graph stack | Graph DB + LLM extraction | 0 |
-| **Abstention on missing facts** | **First-class** (verifiable receipts, 91.3% no-deception on Hard v2) | Vector top-k (always returns chunks) | Graph/vector retrieval | Depends on LLM context |
-| **Agent boot overhead** | **≤ 12 KB** (~3k tokens) + 130–170 tok/hit | Per-query API / extraction calls | Per-query graph calls | Grows unbounded until degraded |
-| **Human-editable files** | Plain Markdown + JSONL (Obsidian-safe) | Database records | Graph nodes/edges | Plain Markdown |
-| **Privacy / Offline** | `air-gapped` enforced in code + E2EE `MEM3` | Self-host stack or cloud | Self-host graph or cloud | Local only |
+| | **certeza** | **Basic Memory** | **qmd** | **claude-mem** | **MemPalace** | **Mem0** |
+| --- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Plain files you can read & diff** | Markdown + JSONL | Markdown + wikilinks | Read-only MD | Local DB | ChromaDB | Postgres/Neo4j |
+| **0 mandatory deps & 0 daemons** | **Yes** (Python stdlib) | No | No (Node+GGUF) | No (daemon) | No | No |
+| **Abstention without an LLM** | **Yes** (91.3% no-deception on Hard v2) | No | No | No | No | No |
+| **Decision chains (`supersede`)** | **Yes** (no stale leaks) | No | No | No | No | Partial |
+| **Client-side E2EE BYO cloud** | **Yes** (`MEM3` + `air-gapped`) | Managed | No | No | No | No |
+| **Passive background capture** | No | No | No | **Yes** | **Yes** | **Yes** |
+| **Non-technical projects** | **Yes** (first-class) | Yes | Yes | Code-first | General | App SDK |
+| **Public benchmarks (LME_S / LoCoMo)** | **96.6% / 93.8% R@5** ($0, no LLM; 86.7% abst.) | Harness only | Not published | Not published | **96.6% R@5 / 88.9% R@10** ($0, no LLM) | **66.9–68.5%** LoCoMo (LLM judge)* |
+
+*\*Retrieval-only (`R@5`/`R@10`, $0, no LLM) and end-to-end LLM-judge scores measure different things and are not directly comparable. Full comparison, Zep/Graphiti notes, benchmark methodology, and when to pick another tool in [docs/comparison.md](docs/comparison.md).*
 
 ![certeza desktop app](docs/imagenes/app-oscuro.png)
 
@@ -36,18 +40,18 @@ You need Python 3.10+ and Git. The engine looks for certeza in `~/certeza` or in
 
 **One-line setup (Linux/macOS):**
 ```bash
-git clone https://github.com/gomez5757/certeza.git ~/certeza && python3 ~/certeza/certeza.py montar .
+git clone https://github.com/gomez5757/certeza.git ~/certeza && python3 ~/certeza/certeza.py setup .
 ```
 
-**Agent / machine-to-machine (`SKILL.md` + MCP):** `montar` installs `AGENTS.md` instructions, session hooks, and ready-to-use agent skills (`skills/memoria/SKILL.md`, `skills/automejora/SKILL.md`) so Claude Code, Codex, Cursor, Windsurf or Antigravity can read and maintain project memory automatically. See [llms.txt](llms.txt) for an agent-compact index.
+**Agent / machine-to-machine (`SKILL.md` + MCP):** `setup` (Spanish: `montar`, also `init`) installs `AGENTS.md` instructions, session hooks, and ready-to-use agent skills (`skills/memoria/SKILL.md`, `skills/automejora/SKILL.md`) so Claude Code, Codex, Cursor, Windsurf or Antigravity can read and maintain project memory automatically. See [llms.txt](llms.txt) for an agent-compact index.
 
 **Linux and macOS**
 
 ```bash
 git clone https://github.com/gomez5757/certeza.git ~/certeza
-python3 ~/certeza/certeza.py montar ~/path/to/your-project     # "montar" = set up
+python3 ~/certeza/certeza.py setup ~/path/to/your-project     # Spanish: montar (also: init)
 cd ~/path/to/your-project
-python3 memoria/mem.py arranque                               # boot summary: state, lessons, warnings
+python3 memoria/mem.py start                                  # Spanish: arranque (boot summary: state, lessons, warnings)
 python3 memoria/mem.py decide --title "Database" --decision "Use SQLite in a single local file" --why "No server to run"
 python3 memoria/mem.py ask "which database do we use?"
 ```
@@ -56,9 +60,9 @@ python3 memoria/mem.py ask "which database do we use?"
 
 ```powershell
 git clone https://github.com/gomez5757/certeza.git $HOME\certeza
-python $HOME\certeza\certeza.py montar C:\path\to\your-project
+python $HOME\certeza\certeza.py setup C:\path\to\your-project
 cd C:\path\to\your-project
-python memoria\mem.py arranque
+python memoria\mem.py start
 python memoria\mem.py decide --title "Database" --decision "Use SQLite in a single local file" --why "No server to run"
 python memoria\mem.py ask "which database do we use?"
 ```
@@ -79,10 +83,12 @@ python ~/certeza/certeza.py mcp-config --client cursor --carpeta ~/path/to/your-
 
 It prints only the JSON snippet for that client (the destination file goes to stderr). The server is a local `stdio` process with no extra dependencies: tools `ask` and `expand` by default (221 tokens of tool definitions), `--write` adds an idempotent `decide`, and `--lectura alias=PATH` adds read-only `ask_todos` and `pulso` over other projects. It speaks MCP `2024-11-05` to `2025-11-25` (handshake) and `2026-07-28` (per-request metadata, `server/discover`). Tools take no file paths; only `memoria/` sources are indexed, in a private in-memory index, without following links and without anything that looks like a secret. Read-only use writes nothing to your project. `ask` returns what the CLI shows: the answer, `[VERIFICA]` with its alternative and up to 5 grey-zone candidates with their status marks. Measured on the hard benchmark v2 (paired A/B run 48591295931), MCP clients get the same agent ceiling as the CLI (86.2%, 0 questions differ) at 130.3 tokens per right answer.
 
-### What is included in v1.1.0
+### What is included in v1.2.0
 
-- **Extreme performance & low footprint (new in v1.1.0):** ~55 ms lexical CLI boot, 11.5× faster federated `ask-todos`, 7× faster indexing, 3.56× faster parallel embedding, −79% semantic worker RAM (~340 MB via ONNX mmap), −1.24 GB ONNX cache disk usage, Q8 vector storage, and higher paraphrase/trap/Recall@5 accuracy with 0 regressions.
-- **On-demand skills catalog (new in v1.1.0):** `certeza skills` CLI and MCP `buscar_skill` tool load specialized agent skills from `~/.agents/skills-catalogo` only when needed, keeping boot overhead ≤ 12 KB.
+- **Compact 5-line search & real-usage stats (new in v1.2.0):** lexical 5-line `search` by default (~31% lower real session cost at equal recall, with automatic 65-char context on short/duplicate titles), titled alternatives in `ask`, and privacy-safe local open/re-search tracking in `mem.py stats`.
+- **Continuous capture, startup lessons & external folders (new in v1.2.0):** encrypted draft capture, `[LECCIONES VIGENTES]` at boot, external folder queries, temporal relations, user profiles, and full English CLI aliases.
+- **Extreme performance & low footprint (v1.1.0):** ~55 ms lexical CLI boot, 11.5× faster federated `ask-todos`, 7× faster indexing, 3.56× faster parallel embedding, −79% semantic worker RAM (~340 MB via ONNX mmap), −1.24 GB ONNX cache disk usage, Q8 vector storage, and higher paraphrase/trap/Recall@5 accuracy with 0 regressions.
+- **On-demand skills catalog (v1.1.0):** `certeza skills` CLI and MCP `buscar_skill` tool load specialized agent skills from `~/.agents/skills-catalogo` only when needed, keeping boot overhead ≤ 12 KB.
 
 - **Desktop & team app (`app/`):** native Tauri v2 + React + CodeMirror 6 workspace (and team web UI served by `certeza-server` at `/app`) with 6 screens — Notes, Review Inbox, Ask, Decisions, Privacy & AEPD, and Connect AIs — plus a 1-click project switcher, byte-for-byte Markdown preservation (Obsidian-compatible), strict CSP, and zero external network assets.
 - **Privacy & compliance:** `air-gapped` / `privado` / `equipo` modes enforced in code, `MEM3` encrypted cloud keyring with key rotation, 24-word BIP-39 recovery kit + Shamir k-of-n, per-client crypto-erasure certificates, provenance & quarantine (`cuarentena` / `verificada`), verifiable receipts (`--recibo`), MCP access log, and AEPD technical support report.

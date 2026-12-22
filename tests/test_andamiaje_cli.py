@@ -170,7 +170,7 @@ def test_alias_en_ingles_llaman_al_mismo_comando(monkeypatch, alias, funcion, ex
 def test_help_muestra_alias_y_lang_con_codigo_cero():
     r = _cli("--help")
     assert r.returncode == 0, r.stderr
-    for texto in ("montar (init)", "estado (status)", "pulso (pulse)", "ask-all", "--lang {es,en}"):
+    for texto in ("montar (init, setup)", "estado (status)", "pulso (pulse)", "ask-all", "--lang {es,en}"):
         assert texto in r.stdout, texto
     assert _cli("--lang", "fr", "listar").returncode == 2  # argparse rechaza un idioma desconocido
 
