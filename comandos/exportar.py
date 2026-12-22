@@ -316,7 +316,7 @@ def exportar(root: Path, salida: Path, incluir_cuarentena: bool = False, sin_sec
 # ---------------------------------------------------------------------------------------------------------------
 
 def registrar(sub) -> None:
-    p = sub.add_parser("exportar", help=t("exportar.ayuda"))
+    p = sub.add_parser("exportar", aliases=["export"], help=t("exportar.ayuda"))
     p.add_argument("accion", nargs="?", choices=["validar", "importar"], help=t("exportar.ayuda.accion"))
     p.add_argument("archivo", nargs="?", help=t("exportar.ayuda.archivo"))
     p.add_argument("--formato", choices=["oamf"], default="oamf", help=t("exportar.ayuda.formato"))

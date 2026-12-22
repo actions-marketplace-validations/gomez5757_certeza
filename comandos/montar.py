@@ -70,7 +70,7 @@ for _lang, _msgs in MENSAJES_MONTAR.items():
 
 
 def registrar(sub) -> None:
-    p = sub.add_parser("montar", aliases=["init"], help=i18n.t("montar.ayuda"))
+    p = sub.add_parser("montar", aliases=["init", "setup"], help=i18n.t("montar.ayuda"))
     p.add_argument("carpeta", nargs="?", default="")
     p.add_argument("--tipo", choices=["auto", "codigo", "general"], default="auto")
     p.add_argument("--nombre", default="")

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "certeza"
-version = "1.1.0"
+version = "1.2.0"
 description = "Local-first, abstention-first memory for AI coding and work agents: Markdown + JSONL + SQLite, no servers."
 readme = "README.md"
 license = "MIT"

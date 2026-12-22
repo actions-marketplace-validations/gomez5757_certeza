@@ -111,7 +111,7 @@ class ErrorClave(RuntimeError):
 
 
 def registrar(sub) -> None:
-    p = sub.add_parser("clave", help=t("clave.ayuda"))
+    p = sub.add_parser("clave", aliases=["key"], help=t("clave.ayuda"))
     acc = p.add_subparsers(dest="accion_clave", required=True)
 
     k = acc.add_parser("kit", help=t("clave.ayuda.kit"))
@@ -120,7 +120,7 @@ def registrar(sub) -> None:
     k.add_argument("--forzar", action="store_true", help=t("clave.ayuda.forzar"))
     k.add_argument("--json", action="store_true")
 
-    r = acc.add_parser("repartir", help=t("clave.ayuda.repartir"))
+    r = acc.add_parser("repartir", aliases=["split"], help=t("clave.ayuda.repartir"))
     r.add_argument("-k", type=int, default=2, help=t("clave.ayuda.k"))
     r.add_argument("-n", type=int, default=3, help=t("clave.ayuda.n"))
     r.add_argument("--dir", default="", help=t("clave.ayuda.dir"))
@@ -128,7 +128,7 @@ def registrar(sub) -> None:
     r.add_argument("--forzar", action="store_true", help=t("clave.ayuda.forzar"))
     r.add_argument("--json", action="store_true")
 
-    s = acc.add_parser("restaurar", help=t("clave.ayuda.restaurar"))
+    s = acc.add_parser("restaurar", aliases=["restore"], help=t("clave.ayuda.restaurar"))
     origen = s.add_mutually_exclusive_group()
     origen.add_argument("--palabras", default="", help=t("clave.ayuda.palabras"))
     origen.add_argument("--partes", nargs="+", default=[], help=t("clave.ayuda.partes"))
@@ -292,7 +292,8 @@ def ejecutar(args) -> None:
     from nube.reparto import ErrorReparto
 
     try:
-        {"kit": _kit, "repartir": _repartir, "restaurar": _restaurar}[args.accion_clave](args)
+        {"kit": _kit, "repartir": _repartir, "split": _repartir,
+         "restaurar": _restaurar, "restore": _restaurar}[args.accion_clave](args)
     except (ErrorClave, ErrorRecuperacion, ErrorReparto, ConfigError, OSError) as exc:
         # Los mensajes de estos errores nunca llevan la clave, las palabras ni los datos de una parte.
         mensaje = str(exc)

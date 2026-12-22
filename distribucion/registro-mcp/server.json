@@ -7,13 +7,13 @@
     "url": "https://github.com/gomez5757/certeza",
     "source": "github"
   },
-  "version": "1.1.0",
+  "version": "1.2.0",
   "packages": [
     {
       "registryType": "mcpb",
-      "identifier": "https://github.com/gomez5757/certeza/releases/download/v1.1.0/certeza-1.1.0.mcpb",
-      "version": "1.1.0",
-      "fileSha256": "201bdb2524dce8006a82ffa81202f3829a3f3774c4b1405738af2a7c916d1e0c",
+      "identifier": "https://github.com/gomez5757/certeza/releases/download/v1.2.0/certeza-1.2.0.mcpb",
+      "version": "1.2.0",
+      "fileSha256": "16f8cf0f2a8453e25d3c652f9501b9b0d47514f3a228c727d2e6b05cbd495ac0",
       "transport": {
         "type": "stdio"
       }

@@ -1591,21 +1591,22 @@ def _con_identificadores(ctx: Ctx, lex: list[dict], id_docs: list[tuple[dict, li
     return lex
 
 
-def _ejecutar_con_indice_sano(root: Path, fn):
+def _ejecutar_con_indice_sano(root: Path, fn, sin_semantico: bool = False):
     """Ejecuta `fn(ctx)` y si salta sqlite3.DatabaseError por corrupcion interior (p.ej. FTS5),
     reconstruye index.sqlite desde cero y reintenta una sola vez."""
     try:
-        with Ctx(root) as ctx:
+        with Ctx(root, sin_semantico=sin_semantico) as ctx:
             return fn(ctx)
     except sqlite3.DatabaseError:
         root_r = root.resolve()
         with lock_for(root_r, "index", timeout=30):
             _reset_corrupt_index(index_path(root_r))
-        with Ctx(root_r) as ctx:
+        with Ctx(root_r, sin_semantico=sin_semantico) as ctx:
             return fn(ctx)
 
 
-def search_docs(root: Path, query: str, limit: int = 5, include_overturned: bool = False, meta_out: dict | None = None) -> list[dict]:
+def search_docs(root: Path, query: str, limit: int = 5, include_overturned: bool = False,
+                meta_out: dict | None = None, sin_semantico: bool = False) -> list[dict]:
     t0 = time.perf_counter()
 
     def _run(ctx: Ctx) -> dict:
@@ -1615,12 +1616,13 @@ def search_docs(root: Path, query: str, limit: int = 5, include_overturned: bool
             res["meta"]["erratas"] = erratas
         return res
 
-    res = _ejecutar_con_indice_sano(root, _run)
+    res = _ejecutar_con_indice_sano(root, _run, sin_semantico=sin_semantico)
     res["meta"].pop("_rer", None)
     res["meta"].pop("_gris", None)
     if meta_out is not None:
         meta_out.update(res["meta"])
-    log_query(root, "search", query, len(res["results"]), (time.perf_counter() - t0) * 1000.0, res["meta"]["capa"])
+    log_query(root, "search", query, len(res["results"]), (time.perf_counter() - t0) * 1000.0,
+              res["meta"]["capa"], ids=[r["id"] for r in res["results"]])
     return res["results"]
 
 

@@ -258,6 +258,7 @@ def main() -> None:
     p_s.add_argument("query")
     p_s.add_argument("--limit", type=int, default=5)
     p_s.add_argument("--include-overturned", action="store_true")
+    p_s.add_argument("--con-fragmento", action="store_true", help="Incluye el fragmento completo en cada resultado")
     p_s.add_argument("--json", action="store_true")
     p_e = sub.add_parser("expand")
     p_e.add_argument("id")
@@ -270,7 +271,7 @@ def main() -> None:
     p_ask.add_argument("--json", action="store_true")
     p_ask.add_argument("--alt", action="append", default=[],
                        help="Reformulacion de la misma pregunta (repetible): solo se usa si la original no encuentra nada")
-    p_rel = sub.add_parser("relacionados")
+    p_rel = sub.add_parser("relacionados", aliases=["related"])
     p_rel.add_argument("id")
     p_rel.add_argument("--saltos", type=int, choices=(1, 2), default=1)
     p_rel.add_argument("--limit", type=int, default=8)
@@ -319,9 +320,10 @@ def main() -> None:
     p_ff.add_argument("--include-overturned", action="store_true")
     p_ff.add_argument("--json", action="store_true")
     sub.add_parser("stats")
-    sub.add_parser("estado").add_argument("--json", action="store_true")
-    sub.add_parser("lecciones-repetidas")
-    p_arr = sub.add_parser("arranque", help="Sincroniza, avisa y muestra estado y lecciones al empezar")
+    sub.add_parser("estado", aliases=["status"]).add_argument("--json", action="store_true")
+    sub.add_parser("lecciones-repetidas", aliases=["repeated-lessons"])
+    p_arr = sub.add_parser("arranque", aliases=["start", "startup"],
+                           help="Sincroniza, avisa y muestra estado y lecciones al empezar")
     p_arr.add_argument("--solo-avisos", action="store_true")
     p_arr.add_argument("--json", action="store_true")
     for hook in ("session-start", "pre-compact", "hook-check"):
@@ -373,10 +375,13 @@ def _dispatch(root: Path, args) -> None:
         print(json.dumps(info, ensure_ascii=False))
     elif args.cmd in ("search", "for-file"):
         if args.cmd == "search":
-            res = search_docs(root, args.query, limit=args.limit, include_overturned=args.include_overturned)
+            res = search_docs(root, args.query, limit=args.limit, include_overturned=args.include_overturned,
+                              sin_semantico=True)
+            compacto = not getattr(args, "con_fragmento", False)
         else:
             res = for_file_docs(root, args.path, limit=args.limit, include_overturned=args.include_overturned)
-        print(json.dumps(res, ensure_ascii=False, indent=2) if args.json else format_search_output(res))
+            compacto = False
+        print(json.dumps(res, ensure_ascii=False, indent=2) if args.json else format_search_output(res, compacto=compacto))
     elif args.cmd == "ask":
         out = ask(root, args.query, limit=args.limit, max_chars=args.max_chars, alts=args.alt)
         if args.json:
@@ -385,7 +390,7 @@ def _dispatch(root: Path, args) -> None:
             print(out["texto"] + (f"\n{out['texto_zona_gris']}" if out.get("texto_zona_gris") else ""))
     elif args.cmd == "expand":
         print(expand_doc(root, args.id, query=args.query, max_chars=args.max_chars))
-    elif args.cmd == "relacionados":
+    elif args.cmd in ("relacionados", "related"):
         with Ctx(root) as ctx:
             c, err = get_doc(ctx, args.id)
             rel = _related_ctx(ctx, args.id, args.saltos, args.limit, args.include_overturned) if c else []
@@ -403,7 +408,7 @@ def _dispatch(root: Path, args) -> None:
                 print(f"{'  ' * (r['salto'] - 1)}{r['dir']} [{r['id']}] {r['titulo']}{anulada}{via}")
     elif args.cmd == "stats":
         print(stats_report(root))
-    elif args.cmd == "estado":
+    elif args.cmd in ("estado", "status"):
         rep = status_report(root)
         if args.json:
             print(json.dumps(rep, ensure_ascii=False, indent=2))
@@ -424,7 +429,7 @@ def _dispatch(root: Path, args) -> None:
                     print(f"Ultimo error de nube: {n['ultimo_error']}")
             for p in rep["extra_dirs_problemas"]:
                 print(f"Aviso: {p}")
-    elif args.cmd == "arranque":
+    elif args.cmd in ("arranque", "start", "startup"):
         res = _arranque_con_extensiones(root)  # primero: pull e inbox pueden cambiar estado.md antes de leerlo
         avisos = res["avisos"]
         if args.solo_avisos and not args.json:
@@ -442,7 +447,7 @@ def _dispatch(root: Path, args) -> None:
         print("AVISO MEMORIA:\n" + "\n".join(avisos) if avisos else "OK: memoria al dia (sin conflictos ni avisos).")
         for nombre, txt in textos.items():
             print(f"\n===== memoria/{nombre}.md =====\n{txt.rstrip()}")
-    elif args.cmd == "lecciones-repetidas":
+    elif args.cmd in ("lecciones-repetidas", "repeated-lessons"):
         reps = find_repeated_lessons(root)
         if not reps:
             print("Sin lecciones repetidas detectadas en memoria/lecciones.md.")

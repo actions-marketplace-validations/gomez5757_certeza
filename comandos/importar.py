@@ -60,7 +60,7 @@ for _lang, _msgs in MENSAJES_IMPORTAR.items():
 
 
 def registrar(sub) -> None:
-    p = sub.add_parser("importar", help=t("importar.ayuda"))
+    p = sub.add_parser("importar", aliases=["import"], help=t("importar.ayuda"))
     p.add_argument("origen", help=t("importar.ayuda.origen"))
     p.add_argument("--tipo", required=True, choices=TIPOS, help=t("importar.ayuda.tipo"))
     p.add_argument("--carpeta", default=".", help=t("importar.ayuda.carpeta"))

@@ -11,6 +11,7 @@ Las fotos solo cambian con una orden explicita:
 """
 from __future__ import annotations
 
+import datetime
 import hashlib
 import json
 import os
@@ -65,8 +66,9 @@ def _crear_corpus(base: Path) -> Path:
                                       encoding="utf-8")
     (mem / "decisiones.jsonl").write_text("", encoding="utf-8")
     (mem / "notas" / "MEMORY.md").write_text("# Indice\n", encoding="utf-8")
+    hoy = datetime.date.today().isoformat()
     for nombre, cuerpo in NOTAS.items():
-        (mem / "notas" / nombre).write_text(f"---\nconfirmada: 2026-11-20\nfuente: prueba\n---\n{cuerpo}\n",
+        (mem / "notas" / nombre).write_text(f"---\nconfirmada: {hoy}\nfuente: prueba\n---\n{cuerpo}\n",
                                             encoding="utf-8")
     return proy
 

@@ -139,6 +139,33 @@ export class CertezaCliente {
     return { archivos: cuerpo.archivos, etag: cuerpo.etag };
   }
 
+  /** Guarda una preferencia tipada (con supersede automatico) o nota en el perfil aislado de un usuario. */
+  async remember(
+    userId: string,
+    entrada: { clave?: string; valor?: string; nota?: string; procedencia?: string; expected_version?: number },
+  ): Promise<Record<string, unknown>> {
+    return leerJson<Record<string, unknown>>(
+      await this.pedir("POST", `/v1/users/${encodeURIComponent(userId)}/remember`, { json: entrada }),
+    );
+  }
+
+  /** Consulta una preferencia exacta o hace `ask` con abstencion en el perfil aislado de un usuario. */
+  async askUser(
+    userId: string,
+    consulta: { q?: string; clave?: string; alt?: string[] },
+  ): Promise<Record<string, unknown>> {
+    return leerJson<Record<string, unknown>>(
+      await this.pedir("POST", `/v1/users/${encodeURIComponent(userId)}/ask`, { json: consulta }),
+    );
+  }
+
+  /** Purga operativamente el perfil de un usuario y devuelve el recibo honesto de alcance y restos. */
+  async eraseUser(userId: string): Promise<Record<string, unknown>> {
+    return leerJson<Record<string, unknown>>(
+      await this.pedir("DELETE", `/v1/users/${encodeURIComponent(userId)}`),
+    );
+  }
+
   private async pedir(metodo: string, ruta: string, opciones: Opciones = {}): Promise<Response> {
     const cabeceras: Record<string, string> = { Authorization: `Bearer ${this.clave}` };
     let cuerpo = opciones.cuerpo;

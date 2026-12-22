@@ -19,7 +19,7 @@ FORMULA_SALUD = ("media simple, en %, de los indicadores con dato: notas sin [RE
 
 
 def registrar(sub) -> None:
-    p = sub.add_parser("salud", help="Panel de salud de la memoria: cada métrica con su fórmula")
+    p = sub.add_parser("salud", aliases=["health"], help="Panel de salud de la memoria: cada métrica con su fórmula")
     p.add_argument("--carpeta", default=".")
     p.add_argument("--json", action="store_true")
 

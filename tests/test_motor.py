@@ -710,3 +710,55 @@ def test_tres_palabras_normales_no_bastan_sin_codigo(tmp_path, motor, monkeypatc
     nota(root, "pc.md", "El script deploy4471 sube la rama a GitHub cada noche.", name="pc")
     out = motor.ask(root, "ordenador deploy4471 rama GitHub")
     assert out["top"] is not None and out["top"]["file"].endswith("pc.md")
+
+
+def test_search_compacto_y_apoyo_titulos_cortos_o_repetidos(proyecto, motor):
+    nota(proyecto, "tarifas.md", "Tarifa especial para clientes anuales con envio prioritario.", name="tarifas-anuales")
+    motor.add_decision(proyecto, "MOVIMIENTOS", "Registrar primero altas y despues bajas de tarifa anual.", "", "orden", [])
+    motor.add_decision(proyecto, "Regla completa de facturacion anual", "Aplicar descuento del 10 por ciento en renovacion.", "", "acuerdo", [])
+    motor.build_index(proyecto)
+    res = motor.search_docs(proyecto, "tarifa anual movimientos", limit=5)
+    compacto = motor.format_search_output(res, compacto=True)
+    completo = motor.format_search_output(res, compacto=False)
+    # La nota normal no imprime el fragmento en modo compacto
+    assert "envio prioritario" not in compacto
+    assert "envio prioritario" in completo
+    # La decision con titulo corto (<=3 palabras) si incluye apoyo de texto
+    assert "MOVIMIENTOS (" in compacto and " — Registrar primero altas" in compacto
+
+
+def test_search_compacto_apoyo_en_titulos_repetidos(motor):
+    res = [
+        {"id": "dec-1", "kind": "decision", "title": "Ajuste general de cierre mensual", "section": "", "snippet": "Cierre de caja los viernes a las seis.", "status": "active", "superseded_by": ""},
+        {"id": "dec-2", "kind": "decision", "title": "Ajuste general de cierre mensual", "section": "", "snippet": "Cierre de facturacion los lunes por la manana.", "status": "active", "superseded_by": ""},
+    ]
+    out = motor.format_search_output(res, compacto=True)
+    assert "Cierre de caja los viernes" in out
+    assert "Cierre de facturacion los lunes" in out
+
+
+def test_ask_verifica_muestra_titulo_en_alternativas(proyecto, motor):
+    nota(proyecto, "cuotas-a.md", "La cuota mensual de la API es de 5000 peticiones.", name="cuotas-basicas")
+    nota(proyecto, "cuotas-b.md", "La cuota mensual de la API para equipos es de 20000 peticiones.", name="cuotas-equipos")
+    motor.build_index(proyecto)
+    out = motor.ask(proyecto, "cuota mensual", limit=3)
+    assert out["banda"] == "VERIFICA"
+    assert " | +" in out["texto"]
+    assert "(cuotas-" in out["texto"]
+
+
+def test_registro_uso_real_search_y_expand(proyecto, motor, monkeypatch):
+    monkeypatch.delenv("MEM_NO_LOG", raising=False)
+    nota(proyecto, "envios.md", "Tarifa urgente nacional: 14,50 EUR en península.", name="envios")
+    motor.build_index(proyecto)
+    res = motor.search_docs(proyecto, "tarifa urgente nacional", limit=5)
+    assert res
+    doc_id = res[0]["id"]
+    motor.expand_doc(proyecto, doc_id, query="tarifa urgente")
+    log = (proyecto / "memoria" / ".mem" / "query.log").read_text(encoding="utf-8")
+    assert "tarifa urgente" not in log
+    assert f"\t{doc_id}" in log
+    rep = motor.stats_report(proyecto)
+    assert "expand" in rep
+    assert "Uso real (<=120 s): abiertas tras buscar 1/1 (100.0%)" in rep
+    assert "expand en lista 1/1 (100.0%)" in rep

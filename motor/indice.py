@@ -104,8 +104,17 @@ _LINKS_SCHEMA = [
     "CREATE INDEX doc_links_src ON doc_links(src_id)",
     "CREATE INDEX doc_links_dst ON doc_links(dst_target)",
 ]
-_SCHEMA += _LINKS_SCHEMA
-_OLD_TABLES = ("meta", "files", "file_hashes", "docs", "docs_fts", "doc_paths", "docs_vec", "doc_links")
+_REL_SCHEMA = [
+    """CREATE TABLE IF NOT EXISTS doc_relaciones (
+        file TEXT NOT NULL, linea INTEGER NOT NULL, origen_key TEXT NOT NULL, origen TEXT NOT NULL,
+        predicado TEXT NOT NULL, destino_key TEXT NOT NULL, destino TEXT NOT NULL,
+        desde TEXT NOT NULL, hasta TEXT NOT NULL, confianza TEXT NOT NULL
+    )""",
+    "CREATE INDEX IF NOT EXISTS doc_rel_origen ON doc_relaciones(origen_key, predicado)",
+    "CREATE INDEX IF NOT EXISTS doc_rel_file ON doc_relaciones(file)",
+]
+_SCHEMA += _LINKS_SCHEMA + _REL_SCHEMA
+_OLD_TABLES = ("meta", "files", "file_hashes", "docs", "docs_fts", "doc_paths", "docs_vec", "doc_links", "doc_relaciones")
 # v6 (docs/esquema-registros.md): procedencia fuera del texto indexado, en columnas propias de docs.
 _V6_COLUMNAS = {
     "confianza": "ALTER TABLE docs ADD COLUMN confianza TEXT NOT NULL DEFAULT 'verificada'",
@@ -189,6 +198,8 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
             conn.execute("INSERT INTO meta VALUES ('db_id', ?)", (secrets.token_hex(16),))
             conn.execute("INSERT INTO meta VALUES ('fts_rowid_sync', '1')")
             conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+        for stmt in _REL_SCHEMA:
+            conn.execute(stmt)
         conn.execute("COMMIT")
     except BaseException:
         if conn.in_transaction:
@@ -925,6 +936,7 @@ def _fts_rowid_sync_ok(conn: sqlite3.Connection) -> bool:
 
 
 def _delete_file_docs(conn: sqlite3.Connection, rel: str, *, fts_by_rowid: bool | None = None) -> list[str]:
+    conn.execute("DELETE FROM doc_relaciones WHERE file = ?", (rel,))
     rows = conn.execute("SELECT rowid, id FROM docs WHERE file = ?", (rel,)).fetchall()
     if not rows:
         return []
@@ -991,6 +1003,61 @@ def extract_doc_links(body: str, description: str = "") -> list[tuple[str, str]]
     for m in _IDLINK_RE.finditer(text):
         add(m.group(0).lower(), "id")
     return out
+
+
+_REL_LINE_RE = _lre(r"^\s*(?:[-*+]\s*)?rel\s*:\s*(.+?)\s*->\s*(.+)$", re.I)
+_REL_FECHA_RE = _lre(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def _rel_norm_entidad(texto: str) -> tuple[str, str]:
+    """Normaliza `[[Entidad|Alias]]` o texto libre a (clave_busqueda, etiqueta_legible)."""
+    s = texto.strip()
+    if s.startswith("[[") and s.endswith("]]"):
+        inner = s[2:-2].split("|", 1)[0].split("#", 1)[0].strip()
+        return _link_key(inner, path=False), inner
+    return _link_key(s, path=False), s
+
+
+def _extraer_relaciones_docs(rel: str, docs: list[dict]) -> list[tuple]:
+    """Extrae relaciones explicitas `rel: [origen |] predicado -> destino [| desde: AAAA-MM-DD] [| hasta: AAAA-MM-DD]`."""
+    filas: list[tuple] = []
+    for d in docs:
+        if d.get("status") == "overturned":
+            continue
+        origen_def = (d.get("title") or Path(rel).stem).strip()
+        conf = d.get("confianza") or "verificada"
+        for idx, linea in enumerate((d.get("body") or "").splitlines(), 1):
+            m = _REL_LINE_RE.match(linea)
+            if not m:
+                continue
+            izq, der = m.group(1).strip(), m.group(2).strip()
+            if "|" in izq:
+                orig_raw, pred_raw = izq.split("|", 1)
+                orig_key, orig_lbl = _rel_norm_entidad(orig_raw)
+            else:
+                orig_key, orig_lbl = _rel_norm_entidad(origen_def)
+                pred_raw = izq
+            pred = fold(pred_raw).strip()
+            if not orig_key or not pred:
+                continue
+            partes_der = [p.strip() for p in der.split("|") if p.strip()]
+            if not partes_der:
+                continue
+            dst_key, dst_lbl = _rel_norm_entidad(partes_der[0])
+            if not dst_lbl:
+                continue
+            desde, hasta = "", ""
+            for attr in partes_der[1:]:
+                if ":" not in attr:
+                    continue
+                k, v = attr.split(":", 1)
+                kf, vf = fold(k).strip(), v.strip()
+                if kf == "desde" and _REL_FECHA_RE.match(vf):
+                    desde = vf
+                elif kf == "hasta" and _REL_FECHA_RE.match(vf):
+                    hasta = vf
+            filas.append((rel, idx, orig_key, orig_lbl, pred, dst_key, dst_lbl, desde, hasta, conf))
+    return filas
 
 
 def _insert_docs(conn: sqlite3.Connection, rel: str, kind: str, docs: list[dict], *,
@@ -1065,6 +1132,9 @@ def _insert_docs(conn: sqlite3.Connection, rel: str, kind: str, docs: list[dict]
         cur.executemany("INSERT INTO doc_paths VALUES (?,?)", path_rows)
     if link_rows:
         cur.executemany("INSERT INTO doc_links VALUES (?,?,?)", link_rows)
+    rel_rows = _extraer_relaciones_docs(rel, docs)
+    if rel_rows:
+        cur.executemany("INSERT INTO doc_relaciones VALUES (?,?,?,?,?,?,?,?,?,?)", rel_rows)
     cur.close()
     return n
 
@@ -1422,7 +1492,7 @@ def _build_index_once(root: Path, cfg: dict, db_p: Path, force: bool = False,
         conn.execute("BEGIN IMMEDIATE")
         try:
             if force:
-                for t in ("docs", "docs_fts", "doc_paths", "doc_links", "files"):
+                for t in ("docs", "docs_fts", "doc_paths", "doc_links", "doc_relaciones", "files"):
                     conn.execute(f"DELETE FROM {t}")
                 conn.execute("INSERT OR REPLACE INTO meta VALUES ('fts_rowid_sync', '1')")
                 known = {}
@@ -1433,6 +1503,7 @@ def _build_index_once(root: Path, cfg: dict, db_p: Path, force: bool = False,
                 bulk_fts: list[tuple] = []
                 bulk_paths: list[tuple] = []
                 bulk_links: list[tuple] = []
+                bulk_rels: list[tuple] = []
                 bulk_files: list[tuple] = []
                 for (rel, p, kind, mtime_ns, size), (data, digest) in zip(todo, leidos):
                     if kind == "doc" and p.suffix.lower() != ".md":
@@ -1447,6 +1518,7 @@ def _build_index_once(root: Path, cfg: dict, db_p: Path, force: bool = False,
                         docs = _docs_for_file(root, rel, kind, decode_text(data), memory_desc=memory_desc)
                     _preparar_lote_docs(rel, kind, docs, known_ids, next_rowid,
                                         bulk_docs, bulk_fts, bulk_paths, bulk_links)
+                    bulk_rels.extend(_extraer_relaciones_docs(rel, docs))
                     bulk_files.append((rel, mtime_ns, size, digest))
                     updated += 1
                 if bulk_docs:
@@ -1465,6 +1537,8 @@ def _build_index_once(root: Path, cfg: dict, db_p: Path, force: bool = False,
                     conn.executemany("INSERT INTO doc_paths VALUES (?,?)", bulk_paths)
                 if bulk_links:
                     conn.executemany("INSERT INTO doc_links VALUES (?,?,?)", bulk_links)
+                if bulk_rels:
+                    conn.executemany("INSERT INTO doc_relaciones VALUES (?,?,?,?,?,?,?,?,?,?)", bulk_rels)
                 if bulk_files:
                     conn.executemany("INSERT OR REPLACE INTO files VALUES (?,?,?,?)", bulk_files)
             else:

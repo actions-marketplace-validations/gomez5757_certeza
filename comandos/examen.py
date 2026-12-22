@@ -25,7 +25,7 @@ ESTADOS = {"respuesta": "contestó", "sin_resultados": "se abstuvo, no inventó 
 
 
 def registrar(sub) -> None:
-    p = sub.add_parser("examen", help="Prueba el motor local con preguntas de la memoria, sobre una copia")
+    p = sub.add_parser("examen", aliases=["exam"], help="Prueba el motor local con preguntas de la memoria, sobre una copia")
     p.add_argument("--carpeta", default=".")
     p.add_argument("--json", action="store_true")
 

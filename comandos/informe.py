@@ -49,7 +49,7 @@ for _lang, _msgs in MENSAJES_INFORME.items():
 
 
 def registrar(sub) -> None:
-    p = sub.add_parser("informe", help=i18n.t("informe.ayuda"))
+    p = sub.add_parser("informe", aliases=["report"], help=i18n.t("informe.ayuda"))
     p.add_argument("tipo", choices=["aepd"], help=i18n.t("informe.tipo"))
     p.add_argument("--carpeta", default=".", help=i18n.t("informe.carpeta"))
     p.add_argument("--salida", default="", help=i18n.t("informe.salida"))

@@ -1756,7 +1756,8 @@ def ask(root: Path, query: str, limit: int = 3, max_chars: int = ASK_MAX_CHARS, 
             out = ask_ctx(ctx, query, limit, max_chars, alts, lista=lista)
     else:
         out = _ejecutar_con_indice_sano(root, lambda ctx: ask_ctx(ctx, query, limit, max_chars, alts, lista=lista))
-    log_query(root, "ask", query, len(out["ids"]), (time.perf_counter() - t0) * 1000.0, out["meta"]["capa"])
+    log_query(root, "ask", query, len(out["ids"]), (time.perf_counter() - t0) * 1000.0,
+              out["meta"]["capa"], ids=list(out.get("ids") or []))
     return out
 
 
@@ -1906,7 +1907,10 @@ def _ask_ctx(ctx: Ctx, query: str, limit: int, max_chars: int, alts: list[str] |
         # Tres bandas: FIRME (nota alta o via exacta) va limpia, sin las ids alternativas; VERIFICA (nota media +
         # salto) lo dice delante y conserva las alternativas para que el agente compruebe.
         firme = bool(top.get("firme")) and not _en_cuarentena(ctx, top)  # F43: candado final
-        others =[] if firme else [c["id"] for c in order[1:]]
+        others = [] if firme else [
+            f"{c['id']} ({(c.get('title') or '').strip()[:55]})" if (c.get("title") or "").strip() else c["id"]
+            for c in order[1:3]
+        ]
         texto = ("" if firme else "[VERIFICA] ") + f"{head}: {passage}" + (f" | +{', '.join(others)}" if others else "")
         rel = _related_ctx(ctx, top["id"]) if _has_links(ctx.conn) else []
         if rel:

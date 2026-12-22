@@ -83,7 +83,7 @@ for _lang, _msgs in MENSAJES_EXPEDIENTE.items():
 
 
 def registrar(sub) -> None:
-    p = sub.add_parser("expediente", help=i18n.t("expediente.ayuda"))
+    p = sub.add_parser("expediente", aliases=["case"], help=i18n.t("expediente.ayuda"))
     p.add_argument("accion", choices=["crear", "listar", "estado"], help=i18n.t("expediente.accion"))
     p.add_argument("slug", nargs="?", default="", help=i18n.t("expediente.slug"))
     p.add_argument("--nombre", default="", help=i18n.t("expediente.nombre"))

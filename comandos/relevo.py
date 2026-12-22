@@ -21,7 +21,7 @@ GRUPOS = ((0, "ESTADO"), (1, "LECCIONES"), (2, "DECISIONES VIGENTES"))
 
 
 def registrar(sub) -> None:
-    p = sub.add_parser("relevo", help="Bloque de relevo de 1,5 KB como maximo (estado, lecciones y decisiones)")
+    p = sub.add_parser("relevo", aliases=["handover"], help="Bloque de relevo de 1,5 KB como maximo (estado, lecciones y decisiones)")
     p.add_argument("--carpeta", default=".")
     p.add_argument("--salida", default="", help="Escribe el relevo en este archivo")
     p.add_argument("--json", action="store_true")

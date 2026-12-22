@@ -97,7 +97,7 @@ t = i18n.t
 
 
 def registrar(sub) -> None:
-    p = sub.add_parser("firma", help=t("firma.ayuda"))
+    p = sub.add_parser("firma", aliases=["sign"], help=t("firma.ayuda"))
     p.add_argument("accion", choices=["firmar", "verificar"])
     p.add_argument("id", nargs="?", default=None, help="Decision (dec-...) a firmar o verificar")
     p.add_argument("--clave", default="", help="Clave SSH privada para firmar (o la publica si esta en ssh-agent)")

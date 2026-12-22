@@ -318,16 +318,17 @@ def _capa_manejar_search(root: Path, args) -> bool:
     if not priv:
         return False
     bloques = [("proyecto", search_docs(root, args.query, limit=args.limit,
-                                        include_overturned=args.include_overturned), "")]
+                                        include_overturned=args.include_overturned, sin_semantico=True), "")]
     if priv["error"]:
         bloques.append(("privada", [], f"No disponible ({priv['error']})."))
     else:
         bloques.append(("privada", search_docs(priv["carpeta"], args.query, limit=args.limit,
-                                               include_overturned=args.include_overturned), ""))
+                                               include_overturned=args.include_overturned, sin_semantico=True), ""))
     if args.json:
         print(json.dumps([dict(r, capa=c) for c, rs, _ in bloques for r in rs], ensure_ascii=False, indent=2))
     else:
-        print("\n".join(f"[capa: {c}]\n{aviso or format_search_output(rs)}" for c, rs, aviso in bloques))
+        compacto = not getattr(args, "con_fragmento", False)
+        print("\n".join(f"[capa: {c}]\n{aviso or format_search_output(rs, compacto=compacto)}" for c, rs, aviso in bloques))
     return True
 
 

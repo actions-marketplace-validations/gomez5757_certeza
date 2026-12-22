@@ -541,6 +541,45 @@ def cli_main(argv: list[str]) -> int:
     p_ix.add_argument("--forzar", action="store_true")
     p_ix.add_argument("--json", action="store_true")
 
+    p_sug = sub.add_parser("sugerir", aliases=["suggest"], help="Avisa en 1 línea si existe una receta para esta petición.")
+    p_sug.add_argument("consulta", nargs="+")
+    p_sug.add_argument("--carpeta", default="")
+    p_sug.add_argument("--umbral", type=float, default=0.34)
+    p_sug.add_argument("--semantico", action="store_true")
+    p_sug.add_argument("--json", action="store_true")
+
+    p_cr = sub.add_parser("crear", aliases=["create", "parchear", "patch"], help="Crea o parchea una receta de proyecto con copia de seguridad.")
+    p_cr.add_argument("nombre")
+    p_cr.add_argument("--carpeta", default=".")
+    p_cr.add_argument("--descripcion", default="")
+    p_cr.add_argument("--frase", action="append", default=[])
+    p_cr.add_argument("--paso", action="append", default=[])
+    p_cr.add_argument("--error", action="append", default=[])
+    p_cr.add_argument("--confirmada", action="store_true")
+    p_cr.add_argument("--reemplazar-pasos", action="store_true")
+    p_cr.add_argument("--json", action="store_true")
+
+    p_un = sub.add_parser("deshacer", aliases=["undo"], help="Restaura la copia anterior o elimina una receta automática.")
+    p_un.add_argument("nombre")
+    p_un.add_argument("--carpeta", default=".")
+    p_un.add_argument("--json", action="store_true")
+
+    p_pr = sub.add_parser("promover", aliases=["promote"], help="Sube una receta de proyecto al catálogo global.")
+    p_pr.add_argument("nombre")
+    p_pr.add_argument("--carpeta", default=".")
+    p_pr.add_argument("--json", action="store_true")
+
+    p_us = sub.add_parser("uso", aliases=["use"], help="Registra un uso (éxito o fallo) de una receta.")
+    p_us.add_argument("nombre")
+    p_us.add_argument("--carpeta", default=".")
+    p_us.add_argument("--fallo", action="store_true")
+    p_us.add_argument("--json", action="store_true")
+
+    p_sa = sub.add_parser("salud", aliases=["health"], help="Revisa recetas sin uso (>=60d), con fallos o listas para subir a global.")
+    p_sa.add_argument("--carpeta", default=".")
+    p_sa.add_argument("--dias", type=int, default=60)
+    p_sa.add_argument("--json", action="store_true")
+
     args = ap.parse_args(argv)
     if args.accion in ("buscar", "search", "ask"):
         q = " ".join(args.consulta).strip()
@@ -574,5 +613,71 @@ def cli_main(argv: list[str]) -> int:
             print(json.dumps(res, ensure_ascii=False, indent=2))
         else:
             print(f"Indexadas {res['total']} skills (semantico={res['semantico']}, {res['ms']} ms) -> {res['db']}")
+        return 0
+    if args.accion in ("sugerir", "suggest"):
+        import skills_vivas
+
+        q = " ".join(args.consulta).strip()
+        r = Path(args.carpeta).expanduser().resolve() if args.carpeta else None
+        res = skills_vivas.sugerir_skill(q, root=r, umbral=args.umbral, con_semantico=args.semantico)
+        if args.json:
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+        elif res["sugerencia"]:
+            print(res["sugerencia"])
+        return 0
+    if args.accion in ("crear", "create", "parchear", "patch"):
+        import skills_vivas
+
+        res = skills_vivas.crear_o_parchear_skill(
+            root=Path(args.carpeta).expanduser().resolve(),
+            nombre=args.nombre,
+            descripcion=args.descripcion,
+            frases_ejemplo=args.frase,
+            pasos=args.paso,
+            errores_evitar=args.error,
+            confirmada=args.confirmada,
+            reemplazar_pasos=args.reemplazar_pasos,
+        )
+        if args.json:
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+        else:
+            print(f"[{'OK' if res.get('ok') else 'AVISO'}] {res.get('accion') or res.get('motivo')}: {res.get('nombre')}")
+        return 0 if res.get("ok") else 1
+    if args.accion in ("deshacer", "undo"):
+        import skills_vivas
+
+        res = skills_vivas.deshacer_skill(Path(args.carpeta).expanduser().resolve(), args.nombre)
+        if args.json:
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+        else:
+            print(f"[{'OK' if res.get('ok') else 'ERROR'}] {res.get('accion') or res.get('motivo')}: {res.get('nombre')}")
+        return 0 if res.get("ok") else 1
+    if args.accion in ("promover", "promote"):
+        import skills_vivas
+
+        res = skills_vivas.promover_skill(Path(args.carpeta).expanduser().resolve(), args.nombre)
+        if args.json:
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+        else:
+            print(f"[{'OK' if res.get('ok') else 'ERROR'}] {res.get('nombre')} -> {res.get('destino') or res.get('motivo')}")
+        return 0 if res.get("ok") else 1
+    if args.accion in ("uso", "use"):
+        import skills_vivas
+
+        res = skills_vivas.registrar_uso_skill(args.nombre, Path(args.carpeta).expanduser().resolve(), exito=not args.fallo)
+        if args.json:
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+        else:
+            extra = " [CANDIDATA A SUBIR A TODOS LOS PROYECTOS]" if res.get("sugerir_promover") else ""
+            print(f"[OK] {res['nombre']}: usos={res['usos']}, exitos={res['exitos']}, fallos={res['fallos']}{extra}")
+        return 0
+    if args.accion in ("salud", "health"):
+        import skills_vivas
+
+        res = skills_vivas.revisar_salud_skills(Path(args.carpeta).expanduser().resolve(), dias_inactiva=args.dias)
+        if args.json:
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+        else:
+            print(f"Archivar/revisar: {len(res['archivar_o_revisar'])} | Subir a global: {len(res['promover_a_global'])}")
         return 0
     return 1

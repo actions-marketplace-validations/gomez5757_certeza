@@ -107,7 +107,7 @@ def _lre(pattern: str, flags: int = 0) -> _LRE:
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
-MOTOR_VERSION = "1.1.0"  # fuente unica: pyproject.toml (sincronizado por ensamblar_mem.py)
+MOTOR_VERSION = "1.2.0"  # fuente unica: pyproject.toml (sincronizado por ensamblar_mem.py)
 KB = 1024
 BOOT_TARGET_KB = 12
 LIMITES = {
@@ -1503,8 +1503,17 @@ _LINKS_SCHEMA = [
     "CREATE INDEX doc_links_src ON doc_links(src_id)",
     "CREATE INDEX doc_links_dst ON doc_links(dst_target)",
 ]
-_SCHEMA += _LINKS_SCHEMA
-_OLD_TABLES = ("meta", "files", "file_hashes", "docs", "docs_fts", "doc_paths", "docs_vec", "doc_links")
+_REL_SCHEMA = [
+    """CREATE TABLE IF NOT EXISTS doc_relaciones (
+        file TEXT NOT NULL, linea INTEGER NOT NULL, origen_key TEXT NOT NULL, origen TEXT NOT NULL,
+        predicado TEXT NOT NULL, destino_key TEXT NOT NULL, destino TEXT NOT NULL,
+        desde TEXT NOT NULL, hasta TEXT NOT NULL, confianza TEXT NOT NULL
+    )""",
+    "CREATE INDEX IF NOT EXISTS doc_rel_origen ON doc_relaciones(origen_key, predicado)",
+    "CREATE INDEX IF NOT EXISTS doc_rel_file ON doc_relaciones(file)",
+]
+_SCHEMA += _LINKS_SCHEMA + _REL_SCHEMA
+_OLD_TABLES = ("meta", "files", "file_hashes", "docs", "docs_fts", "doc_paths", "docs_vec", "doc_links", "doc_relaciones")
 # v6 (docs/esquema-registros.md): procedencia fuera del texto indexado, en columnas propias de docs.
 _V6_COLUMNAS = {
     "confianza": "ALTER TABLE docs ADD COLUMN confianza TEXT NOT NULL DEFAULT 'verificada'",
@@ -1588,6 +1597,8 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
             conn.execute("INSERT INTO meta VALUES ('db_id', ?)", (secrets.token_hex(16),))
             conn.execute("INSERT INTO meta VALUES ('fts_rowid_sync', '1')")
             conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+        for stmt in _REL_SCHEMA:
+            conn.execute(stmt)
         conn.execute("COMMIT")
     except BaseException:
         if conn.in_transaction:
@@ -2324,6 +2335,7 @@ def _fts_rowid_sync_ok(conn: sqlite3.Connection) -> bool:
 
 
 def _delete_file_docs(conn: sqlite3.Connection, rel: str, *, fts_by_rowid: bool | None = None) -> list[str]:
+    conn.execute("DELETE FROM doc_relaciones WHERE file = ?", (rel,))
     rows = conn.execute("SELECT rowid, id FROM docs WHERE file = ?", (rel,)).fetchall()
     if not rows:
         return []
@@ -2390,6 +2402,61 @@ def extract_doc_links(body: str, description: str = "") -> list[tuple[str, str]]
     for m in _IDLINK_RE.finditer(text):
         add(m.group(0).lower(), "id")
     return out
+
+
+_REL_LINE_RE = _lre(r"^\s*(?:[-*+]\s*)?rel\s*:\s*(.+?)\s*->\s*(.+)$", re.I)
+_REL_FECHA_RE = _lre(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def _rel_norm_entidad(texto: str) -> tuple[str, str]:
+    """Normaliza `[[Entidad|Alias]]` o texto libre a (clave_busqueda, etiqueta_legible)."""
+    s = texto.strip()
+    if s.startswith("[[") and s.endswith("]]"):
+        inner = s[2:-2].split("|", 1)[0].split("#", 1)[0].strip()
+        return _link_key(inner, path=False), inner
+    return _link_key(s, path=False), s
+
+
+def _extraer_relaciones_docs(rel: str, docs: list[dict]) -> list[tuple]:
+    """Extrae relaciones explicitas `rel: [origen |] predicado -> destino [| desde: AAAA-MM-DD] [| hasta: AAAA-MM-DD]`."""
+    filas: list[tuple] = []
+    for d in docs:
+        if d.get("status") == "overturned":
+            continue
+        origen_def = (d.get("title") or Path(rel).stem).strip()
+        conf = d.get("confianza") or "verificada"
+        for idx, linea in enumerate((d.get("body") or "").splitlines(), 1):
+            m = _REL_LINE_RE.match(linea)
+            if not m:
+                continue
+            izq, der = m.group(1).strip(), m.group(2).strip()
+            if "|" in izq:
+                orig_raw, pred_raw = izq.split("|", 1)
+                orig_key, orig_lbl = _rel_norm_entidad(orig_raw)
+            else:
+                orig_key, orig_lbl = _rel_norm_entidad(origen_def)
+                pred_raw = izq
+            pred = fold(pred_raw).strip()
+            if not orig_key or not pred:
+                continue
+            partes_der = [p.strip() for p in der.split("|") if p.strip()]
+            if not partes_der:
+                continue
+            dst_key, dst_lbl = _rel_norm_entidad(partes_der[0])
+            if not dst_lbl:
+                continue
+            desde, hasta = "", ""
+            for attr in partes_der[1:]:
+                if ":" not in attr:
+                    continue
+                k, v = attr.split(":", 1)
+                kf, vf = fold(k).strip(), v.strip()
+                if kf == "desde" and _REL_FECHA_RE.match(vf):
+                    desde = vf
+                elif kf == "hasta" and _REL_FECHA_RE.match(vf):
+                    hasta = vf
+            filas.append((rel, idx, orig_key, orig_lbl, pred, dst_key, dst_lbl, desde, hasta, conf))
+    return filas
 
 
 def _insert_docs(conn: sqlite3.Connection, rel: str, kind: str, docs: list[dict], *,
@@ -2464,6 +2531,9 @@ def _insert_docs(conn: sqlite3.Connection, rel: str, kind: str, docs: list[dict]
         cur.executemany("INSERT INTO doc_paths VALUES (?,?)", path_rows)
     if link_rows:
         cur.executemany("INSERT INTO doc_links VALUES (?,?,?)", link_rows)
+    rel_rows = _extraer_relaciones_docs(rel, docs)
+    if rel_rows:
+        cur.executemany("INSERT INTO doc_relaciones VALUES (?,?,?,?,?,?,?,?,?,?)", rel_rows)
     cur.close()
     return n
 
@@ -2821,7 +2891,7 @@ def _build_index_once(root: Path, cfg: dict, db_p: Path, force: bool = False,
         conn.execute("BEGIN IMMEDIATE")
         try:
             if force:
-                for t in ("docs", "docs_fts", "doc_paths", "doc_links", "files"):
+                for t in ("docs", "docs_fts", "doc_paths", "doc_links", "doc_relaciones", "files"):
                     conn.execute(f"DELETE FROM {t}")
                 conn.execute("INSERT OR REPLACE INTO meta VALUES ('fts_rowid_sync', '1')")
                 known = {}
@@ -2832,6 +2902,7 @@ def _build_index_once(root: Path, cfg: dict, db_p: Path, force: bool = False,
                 bulk_fts: list[tuple] = []
                 bulk_paths: list[tuple] = []
                 bulk_links: list[tuple] = []
+                bulk_rels: list[tuple] = []
                 bulk_files: list[tuple] = []
                 for (rel, p, kind, mtime_ns, size), (data, digest) in zip(todo, leidos):
                     if kind == "doc" and p.suffix.lower() != ".md":
@@ -2846,6 +2917,7 @@ def _build_index_once(root: Path, cfg: dict, db_p: Path, force: bool = False,
                         docs = _docs_for_file(root, rel, kind, decode_text(data), memory_desc=memory_desc)
                     _preparar_lote_docs(rel, kind, docs, known_ids, next_rowid,
                                         bulk_docs, bulk_fts, bulk_paths, bulk_links)
+                    bulk_rels.extend(_extraer_relaciones_docs(rel, docs))
                     bulk_files.append((rel, mtime_ns, size, digest))
                     updated += 1
                 if bulk_docs:
@@ -2864,6 +2936,8 @@ def _build_index_once(root: Path, cfg: dict, db_p: Path, force: bool = False,
                     conn.executemany("INSERT INTO doc_paths VALUES (?,?)", bulk_paths)
                 if bulk_links:
                     conn.executemany("INSERT INTO doc_links VALUES (?,?,?)", bulk_links)
+                if bulk_rels:
+                    conn.executemany("INSERT INTO doc_relaciones VALUES (?,?,?,?,?,?,?,?,?,?)", bulk_rels)
                 if bulk_files:
                     conn.executemany("INSERT OR REPLACE INTO files VALUES (?,?,?,?)", bulk_files)
             else:
@@ -7135,21 +7209,22 @@ def _con_identificadores(ctx: Ctx, lex: list[dict], id_docs: list[tuple[dict, li
     return lex
 
 
-def _ejecutar_con_indice_sano(root: Path, fn):
+def _ejecutar_con_indice_sano(root: Path, fn, sin_semantico: bool = False):
     """Ejecuta `fn(ctx)` y si salta sqlite3.DatabaseError por corrupcion interior (p.ej. FTS5),
     reconstruye index.sqlite desde cero y reintenta una sola vez."""
     try:
-        with Ctx(root) as ctx:
+        with Ctx(root, sin_semantico=sin_semantico) as ctx:
             return fn(ctx)
     except sqlite3.DatabaseError:
         root_r = root.resolve()
         with lock_for(root_r, "index", timeout=30):
             _reset_corrupt_index(index_path(root_r))
-        with Ctx(root_r) as ctx:
+        with Ctx(root_r, sin_semantico=sin_semantico) as ctx:
             return fn(ctx)
 
 
-def search_docs(root: Path, query: str, limit: int = 5, include_overturned: bool = False, meta_out: dict | None = None) -> list[dict]:
+def search_docs(root: Path, query: str, limit: int = 5, include_overturned: bool = False,
+                meta_out: dict | None = None, sin_semantico: bool = False) -> list[dict]:
     t0 = time.perf_counter()
 
     def _run(ctx: Ctx) -> dict:
@@ -7159,12 +7234,13 @@ def search_docs(root: Path, query: str, limit: int = 5, include_overturned: bool
             res["meta"]["erratas"] = erratas
         return res
 
-    res = _ejecutar_con_indice_sano(root, _run)
+    res = _ejecutar_con_indice_sano(root, _run, sin_semantico=sin_semantico)
     res["meta"].pop("_rer", None)
     res["meta"].pop("_gris", None)
     if meta_out is not None:
         meta_out.update(res["meta"])
-    log_query(root, "search", query, len(res["results"]), (time.perf_counter() - t0) * 1000.0, res["meta"]["capa"])
+    log_query(root, "search", query, len(res["results"]), (time.perf_counter() - t0) * 1000.0,
+              res["meta"]["capa"], ids=[r["id"] for r in res["results"]])
     return res["results"]
 
 
@@ -8926,7 +9002,8 @@ def ask(root: Path, query: str, limit: int = 3, max_chars: int = ASK_MAX_CHARS, 
             out = ask_ctx(ctx, query, limit, max_chars, alts, lista=lista)
     else:
         out = _ejecutar_con_indice_sano(root, lambda ctx: ask_ctx(ctx, query, limit, max_chars, alts, lista=lista))
-    log_query(root, "ask", query, len(out["ids"]), (time.perf_counter() - t0) * 1000.0, out["meta"]["capa"])
+    log_query(root, "ask", query, len(out["ids"]), (time.perf_counter() - t0) * 1000.0,
+              out["meta"]["capa"], ids=list(out.get("ids") or []))
     return out
 
 
@@ -9076,7 +9153,10 @@ def _ask_ctx(ctx: Ctx, query: str, limit: int, max_chars: int, alts: list[str] |
         # Tres bandas: FIRME (nota alta o via exacta) va limpia, sin las ids alternativas; VERIFICA (nota media +
         # salto) lo dice delante y conserva las alternativas para que el agente compruebe.
         firme = bool(top.get("firme")) and not _en_cuarentena(ctx, top)  # F43: candado final
-        others =[] if firme else [c["id"] for c in order[1:]]
+        others = [] if firme else [
+            f"{c['id']} ({(c.get('title') or '').strip()[:55]})" if (c.get("title") or "").strip() else c["id"]
+            for c in order[1:3]
+        ]
         texto = ("" if firme else "[VERIFICA] ") + f"{head}: {passage}" + (f" | +{', '.join(others)}" if others else "")
         rel = _related_ctx(ctx, top["id"]) if _has_links(ctx.conn) else []
         if rel:
@@ -9242,6 +9322,140 @@ def related_docs(root_or_ctx, doc_id: str, hops: int = 1, limit: int = 8,
         return _related_ctx(ctx, doc_id, hops, limit, include_overturned)
 
 
+def _rel_vigente(desde: str, hasta: str, fecha: str) -> bool:
+    """desde inclusivo, hasta exclusivo."""
+    if not fecha:
+        return True
+    if desde and fecha < desde:
+        return False
+    if hasta and fecha >= hasta:
+        return False
+    return True
+
+
+def relaciones_recorrer(root_or_ctx, origen: str, *, predicados: list[str] | None = None,
+                        saltos: int = 3, vigente_en: str = "", max_nodos: int = 500,
+                        max_caminos: int = 100) -> dict:
+    """Recorrido por niveles sobre relaciones tipadas (doc_relaciones), con vigencia [desde, hasta),
+    proteccion contra ciclos, presupuesto de nodos/caminos y deteccion de valores incompatibles."""
+    saltos = max(1, min(int(saltos), 5))
+    if vigente_en and not _REL_FECHA_RE.match(vigente_en):
+        raise ValueError(f"Fecha invalida para --vigente-en (esperado AAAA-MM-DD): {vigente_en}")
+    preds = {fold(p).strip() for p in (predicados or []) if p and p.strip()}
+    orig_key, orig_lbl = _rel_norm_entidad(origen)
+    if not orig_key:
+        return {"origen": origen, "vigente_en": vigente_en, "caminos": [], "conflictos": [], "incompleto": False}
+
+    def _run(conn: sqlite3.Connection) -> dict:
+        caminos: list[list[dict]] = []
+        frontera: list[tuple[str, list[dict], set[str]]] = [(orig_key, [], {orig_key})]
+        nodos_visitados = 0
+        incompleto = False
+        valores_por_par: dict[tuple[str, str], list[dict]] = {}
+
+        for _ in range(saltos):
+            if not frontera:
+                break
+            claves = sorted({k for k, _, _ in frontera})
+            filas: list[tuple] = []
+            for i in range(0, len(claves), 200):
+                chunk = claves[i:i + 200]
+                marks = ",".join("?" * len(chunk))
+                filas.extend(conn.execute(
+                    f"SELECT file, linea, origen_key, origen, predicado, destino_key, destino, desde, hasta, confianza "
+                    f"FROM doc_relaciones WHERE origen_key IN ({marks})",
+                    chunk,
+                ).fetchall())
+            por_origen: dict[str, list[dict]] = {}
+            for file, linea, o_k, o_l, pred, d_k, d_l, desde, hasta, conf in filas:
+                if preds and pred not in preds:
+                    continue
+                if not _rel_vigente(desde, hasta, vigente_en):
+                    continue
+                arista = {
+                    "origen": o_l, "origen_key": o_k, "predicado": pred,
+                    "destino": d_l, "destino_key": d_k, "desde": desde, "hasta": hasta,
+                    "fuente": f"{file}:{linea}", "confianza": conf,
+                }
+                por_origen.setdefault(o_k, []).append(arista)
+                valores_por_par.setdefault((o_k, pred), []).append(arista)
+
+            siguiente: list[tuple[str, list[dict], set[str]]] = []
+            for nodo_k, ruta, vistos in frontera:
+                aristas = por_origen.get(nodo_k, [])
+                for a in aristas:
+                    nodos_visitados += 1
+                    if nodos_visitados > max_nodos or len(caminos) >= max_caminos:
+                        incompleto = True
+                        break
+                    dk = a["destino_key"]
+                    if dk and dk in vistos:
+                        continue  # evita ciclos
+                    nueva_ruta = ruta + [a]
+                    caminos.append(nueva_ruta)
+                    if dk:
+                        siguiente.append((dk, nueva_ruta, vistos | {dk}))
+                if incompleto:
+                    break
+            frontera = siguiente
+            if incompleto:
+                break
+
+        conflictos = []
+        for (o_k, pred), lista in valores_por_par.items():
+            unicos = {a["destino"] for a in lista}
+            if len(unicos) > 1:
+                conflictos.append({
+                    "origen": lista[0]["origen"], "predicado": pred,
+                    "valores": sorted(unicos),
+                    "fuentes": sorted({a["fuente"] for a in lista}),
+                })
+        return {
+            "origen": orig_lbl, "vigente_en": vigente_en, "saltos": saltos,
+            "caminos": caminos, "conflictos": conflictos, "incompleto": incompleto,
+        }
+
+    if isinstance(root_or_ctx, Ctx):
+        return _run(root_or_ctx.conn)
+    with Ctx(Path(root_or_ctx)) as ctx:
+        return _run(ctx.conn)
+
+
+def _registrar_cli_relaciones_tipadas(sub, parsers):
+    p = sub.add_parser("relaciones", aliases=["relations"],
+                       help="Recorre relaciones tipadas `rel: pred -> destino` con fecha de vigencia")
+    p.add_argument("origen", help="Entidad o titulo de partida")
+    p.add_argument("--predicado", action="append", default=[], help="Filtrar por predicado (repetible)")
+    p.add_argument("--saltos", type=int, choices=(1, 2, 3, 4, 5), default=3)
+    p.add_argument("--vigente-en", default="", help="Fecha AAAA-MM-DD (desde inclusivo, hasta exclusivo)")
+    p.add_argument("--json", action="store_true")
+
+    def _manejar(root, args):
+        res = relaciones_recorrer(root, args.origen, predicados=args.predicado,
+                                  saltos=args.saltos, vigente_en=args.vigente_en)
+        if args.json:
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+            return True
+        if res["conflictos"]:
+            print("[CONFLICTO / ABSTENCION] Valores incompatibles vigentes en la misma fecha:")
+            for c in res["conflictos"]:
+                print(f"  - {c['origen']} · {c['predicado']}: {' vs '.join(c['valores'])} ({', '.join(c['fuentes'])})")
+        if not res["caminos"]:
+            print(f"Sin relaciones vigentes para {res['origen']}.")
+            return True
+        for camino in res["caminos"]:
+            tramo = " -> ".join(f"{a['origen']} --[{a['predicado']}]--> {a['destino']} ({a['fuente']})" for a in camino)
+            print(f"- {tramo}")
+        if res["incompleto"]:
+            print("[INCOMPLETO] Se alcanzo el presupuesto de recorrido.")
+        return True
+
+    return {"relaciones": _manejar, "relations": _manejar}
+
+
+_EXTENSIONES_CLI.append(_registrar_cli_relaciones_tipadas)
+
+
 def _related_line(rel: list[dict]) -> str:
     outs = [f"[{r['id']}] {r['titulo']}" for r in rel if r["dir"] == "->"]
     ins = [f"[{r['id']}] {r['titulo']}" for r in rel if r["dir"] == "<-"]
@@ -9250,8 +9464,13 @@ def _related_line(rel: list[dict]) -> str:
 
 
 def expand_doc(root: Path, doc_id: str, query: str = "", max_chars: int = 0) -> str:
+    t0 = time.perf_counter()
     with Ctx(root) as ctx:
-        return expand_ctx(ctx, doc_id, query, max_chars)
+        out = expand_ctx(ctx, doc_id, query, max_chars)
+    ok = not (out.startswith("No existe el id ") or out.startswith("El id "))
+    log_query(root, "expand", query, 1 if ok else 0, (time.perf_counter() - t0) * 1000.0,
+              "pasaje" if query else "completo", ids=[doc_id])
+    return out
 
 
 _PREMISA_RE = _lre(r"^\s*(?:[-*+]\s*)?\**\s*premisa falsa\s*\**\s*:")
@@ -9369,9 +9588,14 @@ def for_file_docs(root: Path, target_path: str, limit: int = 5, include_overturn
     return out
 
 
-def format_search_output(results: list[dict]) -> str:
+def format_search_output(results: list[dict], compacto: bool = True) -> str:
     if not results:
         return "Sin resultados."
+    tit_counts: dict[str, int] = {}
+    for r in results:
+        tn = (r.get("title") or "").strip().lower()
+        if tn:
+            tit_counts[tn] = tit_counts.get(tn, 0) + 1
     lines = []
     for r in results:
         flags = []
@@ -9387,7 +9611,21 @@ def format_search_output(results: list[dict]) -> str:
             flags.append(f"[ANULADA->{r['superseded_by']}]")
         flag_str = (" " + " ".join(flags)) if flags else ""
         sec_str = f" ({r['section']})" if r["section"] and r["section"] != r["title"] else ""
-        lines.append(f"{r['id']} | {r['kind']} | {r['title']}{sec_str}{flag_str}: {r['snippet']}")
+        if not compacto:
+            lines.append(f"{r['id']} | {r['kind']} | {r['title']}{sec_str}{flag_str}: {r['snippet']}")
+            continue
+        tit = (r.get("title") or "").strip()
+        necesita_apoyo = (
+            bool(r.get("cuarentena"))
+            or (tit.lower() in tit_counts and tit_counts[tit.lower()] > 1)
+            or (r.get("kind") == "decision" and len(tit.split()) <= 3)
+        )
+        apoyo_str = ""
+        if necesita_apoyo and r.get("snippet"):
+            sn = r["snippet"].strip()
+            apoyo = sn if r.get("cuarentena") else (sn[:65].rstrip() + ("..." if len(sn) > 65 else ""))
+            apoyo_str = f" — {apoyo}"
+        lines.append(f"{r['id']} | {r['kind']} | {r['title']}{sec_str}{apoyo_str}{flag_str}")
     return "\n".join(lines)
 
 
@@ -9403,7 +9641,23 @@ def _query_hash(query: str) -> str:
     return hashlib.sha256(" ".join(fold(query).split()).encode("utf-8")).hexdigest()[:12]
 
 
-def log_query(root: Path, cmd: str, query: str, hits: int, elapsed_ms: float, capa: str = "") -> None:
+def _clean_ids(ids: list[str] | tuple[str, ...] | None) -> str:
+    if not ids:
+        return ""
+    limpios = []
+    for raw in ids:
+        if not raw:
+            continue
+        s = re.sub(r"[\t\r\n,]+", "", str(raw)).strip()[:64]
+        if s:
+            limpios.append(s)
+        if len(limpios) >= 10:
+            break
+    return ",".join(limpios)
+
+
+def log_query(root: Path, cmd: str, query: str, hits: int, elapsed_ms: float, capa: str = "",
+              ids: list[str] | tuple[str, ...] | None = None) -> None:
     if os.environ.get("MEM_NO_LOG") == "1":
         return
     try:
@@ -9415,7 +9669,9 @@ def log_query(root: Path, cmd: str, query: str, hits: int, elapsed_ms: float, ca
         if cfg.get("log_consultas_texto") is True:
             text = re.sub(r"[\t\r\n]+", " ", query).strip()[:200]
         ts = time.strftime("%Y-%m-%d %H:%M:%S")
-        line = f"v2\t{ts}\t{cmd}\t{hits}\t{elapsed_ms:.1f}\t{capa}\t{len(query)}\t{_query_hash(query)}\t{text}\n"
+        ids_col = _clean_ids(ids)
+        tail = f"\t{ids_col}" if ids_col else ""
+        line = f"v2\t{ts}\t{cmd}\t{hits}\t{elapsed_ms:.1f}\t{capa}\t{len(query)}\t{_query_hash(query)}\t{text}{tail}\n"
         with open(log_path, "a", encoding="utf-8", newline="\n") as f:
             f.write(line)
     except OSError:
@@ -9444,6 +9700,13 @@ def _migrate_query_log(log_path: Path, cfg: dict) -> None:
     write_atomic(log_path, "\n".join(out[-5000:]) + ("\n" if out else ""))
 
 
+def _parse_ts_sec(ts: str) -> float | None:
+    try:
+        return time.mktime(time.strptime(ts, "%Y-%m-%d %H:%M:%S"))
+    except (ValueError, OverflowError):
+        return None
+
+
 def stats_report(root: Path) -> str:
     log_path = mem_dir(root) / "query.log"
     if not log_path.exists():
@@ -9454,6 +9717,15 @@ def stats_report(root: Path) -> str:
     capas: dict[str, int] = {}
     total = 0
     total_ms = 0.0
+    # Seguimiento de flujo real: busqueda -> expand (<=120 s) o re-busqueda sin abrir
+    busquedas = 0
+    busquedas_abiertas = 0
+    rebusquedas_sin_abrir = 0
+    expands_con_lista = 0
+    expands_en_lista = 0
+    last_search_ts: float | None = None
+    last_search_ids: list[str] = []
+    last_search_opened = False
     for l in read_text(log_path).splitlines():
         parts = l.split("\t")
         if len(parts) < 9 or parts[0] != "v2":
@@ -9463,6 +9735,8 @@ def stats_report(root: Path) -> str:
             hits, ms = int(parts[3]), float(parts[4])
         except ValueError:
             continue
+        ids = [x for x in parts[9].split(",") if x] if len(parts) >= 10 and parts[9] else []
+        ts_sec = _parse_ts_sec(parts[1])
         total += 1
         total_ms += ms
         st = by_cmd.setdefault(cmd, {"total": 0, "zeros": 0, "ms": 0.0})
@@ -9475,10 +9749,27 @@ def stats_report(root: Path) -> str:
             if cmd in ("search", "ask"):
                 z = zero.setdefault(parts[7], [0, parts[8]])
                 z[0] += 1
+        if cmd in ("search", "ask"):
+            if (last_search_ts is not None and not last_search_opened
+                    and ts_sec is not None and 0 <= ts_sec - last_search_ts <= 120):
+                rebusquedas_sin_abrir += 1
+            busquedas += 1
+            last_search_ts = ts_sec
+            last_search_ids = ids
+            last_search_opened = False
+        elif cmd == "expand":
+            if last_search_ts is not None and ts_sec is not None and 0 <= ts_sec - last_search_ts <= 120:
+                if not last_search_opened:
+                    busquedas_abiertas += 1
+                    last_search_opened = True
+                if last_search_ids and ids:
+                    expands_con_lista += 1
+                    if ids[0] in last_search_ids:
+                        expands_en_lista += 1
     if total == 0:
         return "Sin consultas validas registradas."
     out = [f"Consultas registradas: {total} | Latencia media global: {total_ms / total:.1f} ms"]
-    for cmd in ("ask", "search", "for-file"):
+    for cmd in ("ask", "search", "expand", "for-file"):
         if cmd in by_cmd:
             st = by_cmd[cmd]
             pct_z = 100.0 * st["zeros"] / max(1, st["total"])
@@ -9486,6 +9777,15 @@ def stats_report(root: Path) -> str:
                 f"  - {cmd:8s}: {st['total']} consultas | con resultados: {100.0 - pct_z:.1f}% "
                 f"| sin resultados: {st['zeros']} ({pct_z:.1f}%) | latencia: {st['ms'] / max(1, st['total']):.1f} ms"
             )
+    if busquedas and (busquedas_abiertas or rebusquedas_sin_abrir or expands_con_lista):
+        pct_ab = 100.0 * busquedas_abiertas / busquedas
+        pct_reb = 100.0 * rebusquedas_sin_abrir / busquedas
+        linea = (f"  Uso real (<=120 s): abiertas tras buscar {busquedas_abiertas}/{busquedas} ({pct_ab:.1f}%) "
+                 f"| re-busquedas sin abrir {rebusquedas_sin_abrir}/{busquedas} ({pct_reb:.1f}%)")
+        if expands_con_lista:
+            pct_hit = 100.0 * expands_en_lista / expands_con_lista
+            linea += f" | expand en lista {expands_en_lista}/{expands_con_lista} ({pct_hit:.1f}%)"
+        out.append(linea)
     if capas:
         out.append("  Capa que respondio: " + ", ".join(f"{k}={v}" for k, v in sorted(capas.items())))
     if zero:
@@ -9557,24 +9857,88 @@ def confirm_note(root: Path, note_ref: str, autor: str = "") -> str:
             + ")" + (": sale de la cuarentena." if en_cuarentena else "."))
 
 
-def inbox_add(root: Path, agent: str, section: str, text: str) -> Path:
+class EstadoEnConflicto(DecisionError):
+    """estado.md cambio desde la revision leida; releer antes de guardar."""
+
+    def __init__(self, actual_rev: str, esperado: str = ""):
+        self.actual_rev = actual_rev
+        self.esperado = esperado
+        super().__init__(f"Conflicto de revision en estado.md (esperada={esperado or '-'}, actual={actual_rev or '-'})")
+
+
+def estado_revision(root: Path) -> str:
+    """Revision SHA-256 de los bytes exactos de memoria/estado.md, o '' si no existe."""
+    import hashlib
+
+    estado_path = root / "memoria" / "estado.md"
+    if not estado_path.exists():
+        return ""
+    return hashlib.sha256(estado_path.read_bytes()).hexdigest()
+
+
+def update_state(root: Path, content: str, expected_rev: str, *, allow_create: bool = False) -> dict:
+    """Sustitucion condicional y atomica de memoria/estado.md (If-Match por SHA-256 de bytes)."""
+    import hashlib
+
+    if not isinstance(content, str):
+        raise ValueError("El contenido de estado.md debe ser texto.")
+    if secret_lines(content.replace("\x00", "")):
+        raise ValueError("estado.md parece contener un secreto o clave; bloqueado.")
+    raw = content.encode("utf-8")
+    tope = LIMITES["memoria/estado*.md"]
+    if len(raw) > tope:
+        raise ValueError(f"estado.md supera el limite de {tope} bytes ({len(raw)} bytes).")
+    estado_path = root / "memoria" / "estado.md"
+    with lock_for(root, "datos"):
+        if not estado_path.exists():
+            if not allow_create:
+                raise FileNotFoundError("memoria/estado.md no existe (usa allow_create=True para crearlo).")
+            actual_rev = ""
+        else:
+            actual_rev = hashlib.sha256(estado_path.read_bytes()).hexdigest()
+        if (expected_rev or "") != actual_rev:
+            raise EstadoEnConflicto(actual_rev, expected_rev or "")
+        write_atomic(estado_path, raw)
+        nueva_rev = hashlib.sha256(raw).hexdigest()
+    return {"ok": True, "revision": nueva_rev, "bytes": len(raw)}
+
+
+def inbox_add(root: Path, agent: str, section: str, text: str, *, op_id: str = "") -> Path:
     import secrets
 
+    limpio = text.strip()
+    if secret_lines(limpio.replace("\x00", "")):
+        raise ValueError("El aviso parece contener un secreto o clave; bloqueado.")
     inbox_dir = mem_dir(root) / "inbox"
     safe_agent = re.sub(r"[^a-zA-Z0-9_-]", "", agent) or "agente"
     safe_section = re.sub(r"[\r\n]+", " ", section).strip() or "General"
+    safe_op = re.sub(r"[^a-zA-Z0-9_-]", "", op_id)[:64] if op_id else ""
+    if safe_op:
+        fname = f"op-{safe_agent}-{safe_op}.md"
+        p = inbox_dir / fname
+        content = (f"---\nagent: {safe_agent}\nsection: {safe_section}\ndate: {time.strftime('%Y-%m-%d')}\n"
+                   f"op_id: {safe_op}\n---\n{limpio}\n")
+        with lock_for(root, "datos"):
+            if p.exists():
+                prev_meta, prev_body = parse_frontmatter(read_text_strict(p)[0])
+                if prev_body.strip() == limpio and prev_meta.get("section", "General") == safe_section:
+                    return p
+                raise ClaveEnConflicto(f"op_id '{safe_op}' ya se uso con otro contenido.")
+            write_atomic(p, content)
+        return p
     fname = f"{time.strftime('%Y%m%d-%H%M%S')}-{safe_agent}-{os.getpid()}-{secrets.token_hex(3)}.md"
-    content = f"---\nagent: {safe_agent}\nsection: {safe_section}\ndate: {time.strftime('%Y-%m-%d')}\n---\n{text.strip()}\n"
+    content = f"---\nagent: {safe_agent}\nsection: {safe_section}\ndate: {time.strftime('%Y-%m-%d')}\n---\n{limpio}\n"
     p = inbox_dir / fname
     write_atomic(p, content)  # el temporal no acaba en .md, asi que flush nunca lee medio archivo
     return p
 
 
 def inbox_flush(root: Path) -> int:
-    """Integra los avisos en estado.md. Idempotente: si se corta a medias, no duplica."""
+    """Integra los avisos en estado.md respetando el limite UTF-8 de 4 KB y sin perder lo que no quepa."""
     inbox_dir = mem_dir(root) / "inbox"
     if not inbox_dir.exists():
         return 0
+    tope = LIMITES["memoria/estado*.md"]
     with lock_for(root, "datos"):
         files = sorted(inbox_dir.glob("*.md"))
         if not files:
@@ -9583,19 +9947,69 @@ def inbox_flush(root: Path) -> int:
         # Lectura estricta: si estado.md o un aviso no estan en UTF-8 se aborta sin tocar nada.
         estado = read_text_strict(estado_path)[0] if estado_path.exists() else "# Estado\n"
         present = {l.strip() for l in estado.splitlines()}
-        nuevas = []
+        marker = "## Avisos de chats paralelos"
+        base = estado.rstrip()
+        sep = "\n" if marker in estado else f"\n\n{marker}\n"
+        base_bytes = len((base + sep + "\n").encode("utf-8"))
+        nuevas: list[str] = []
+        aceptados: list[Path] = []
+        usados = base_bytes
         for f in files:
-            meta, body = parse_frontmatter(read_text_strict(f)[0])
+            raw_txt = read_text_strict(f)[0]
+            if secret_lines(raw_txt.replace("\x00", "")):
+                continue  # aviso con posible secreto: nunca entra a estado.md
+            meta, body = parse_frontmatter(raw_txt)
             line = f"- [{meta.get('date', time.strftime('%Y-%m-%d'))} · {meta.get('agent', 'agente')} · {meta.get('section', 'General')}] {' '.join(body.split())}"
-            if line.strip() not in present and line not in nuevas:
-                nuevas.append(line)
+            if line.strip() in present or line in nuevas:
+                aceptados.append(f)
+                continue
+            extra = len((line + "\n").encode("utf-8"))
+            if usados + extra > tope:
+                break  # conserva el resto en inbox/ sin truncar estado.md
+            nuevas.append(line)
+            aceptados.append(f)
+            usados += extra
         if nuevas:
-            marker = "## Avisos de chats paralelos"
-            sep = "\n" if marker in estado else f"\n\n{marker}\n"
-            write_atomic(estado_path, estado.rstrip() + sep + "\n".join(nuevas) + "\n")
-        for f in files:
+            write_atomic(estado_path, base + sep + "\n".join(nuevas) + "\n")
+        for f in aceptados:
             f.unlink(missing_ok=True)
-    return len(files)
+    return len(aceptados)
+
+
+def _registrar_cli_mantenimiento_concurrencia(sub, parsers):
+    if "inbox-add" in parsers:
+        parsers["inbox-add"].add_argument("--op-id", default="", help="Clave idempotente opcional por emisor")
+    p_rev = sub.add_parser("state-rev", help="Devuelve la revision SHA-256 exacta de memoria/estado.md")
+    p_rev.add_argument("--json", action="store_true")
+    p_up = sub.add_parser("update-state", help="Actualiza memoria/estado.md solo si coincide la revision esperada")
+    p_up.add_argument("--expected-rev", required=True)
+    p_up.add_argument("--text", default="")
+    p_up.add_argument("--file", default="")
+    p_up.add_argument("--allow-create", action="store_true")
+    p_up.add_argument("--json", action="store_true")
+
+    def _manejar_inbox(root, args):
+        if getattr(args, "op_id", ""):
+            p = inbox_add(root, args.agent, args.section, args.text, op_id=args.op_id)
+            print(f"Aviso guardado en {p.name}")
+            return True
+        return False
+
+    def _manejar_rev(root, args):
+        rev = estado_revision(root)
+        print(json.dumps({"revision": rev}, ensure_ascii=False) if args.json else rev)
+        return True
+
+    def _manejar_up(root, args):
+        contenido = Path(args.file).read_text(encoding="utf-8") if args.file else args.text
+        res = update_state(root, contenido, args.expected_rev, allow_create=args.allow_create)
+        print(json.dumps(res, ensure_ascii=False) if args.json else f"OK {res['revision']} ({res['bytes']} B)")
+        return True
+
+    return {"inbox-add": _manejar_inbox, "state-rev": _manejar_rev, "update-state": _manejar_up}
+
+
+_EXTENSIONES_CLI.append(_registrar_cli_mantenimiento_concurrencia)
 
 
 def boot_check(root: Path) -> dict:
@@ -10082,6 +10496,85 @@ def lint_project(root: Path, fast: bool = False) -> list[str]:
         avisos.extend(find_missing_referenced_paths(root, cfg))
         avisos.extend(r["aviso"] for r in notas_fuente_cambiada(root))
     return avisos
+
+
+def _avisos_continuidad_y_lecciones(root: Path) -> list[str]:
+    """Entrega continuidad reciente (borradores <7d), avisos de captura y lecciones vigentes al arrancar."""
+    out: list[str] = []
+    mem = root / "memoria"
+
+    # 1. Lecciones vigentes (para que session-start las entregue siempre)
+    lecc = mem / "lecciones.md"
+    if lecc.is_file():
+        reales = [
+            ln.strip()
+            for ln in read_text(lecc).splitlines()
+            if re.match(r"^\s*-\s*20\d{2}-\d{2}-\d{2}", ln)
+        ]
+        if reales:
+            bloque_l = "\n".join(reales[-8:])
+            if len(bloque_l) > 800:
+                bloque_l = bloque_l[:797].rstrip() + "..."
+            out.append("[LECCIONES VIGENTES]\n" + bloque_l)
+
+    # 2. Continuidad reciente desde memoria/.mem/borradores/ (TTL 7 dias)
+    bdir = mem / ".mem" / "borradores"
+    if bdir.is_dir():
+        limite = time.time() - 7 * 86400
+        eventos: list[dict] = []
+        pendientes = 0
+        for p in sorted(bdir.glob("*.jsonl")):
+            try:
+                if p.stat().st_mtime < limite:
+                    continue
+                for ln in read_text(p).splitlines():
+                    if not ln.strip():
+                        continue
+                    ev = json.loads(ln)
+                    eventos.append(ev)
+                    if not ev.get("limpiado"):
+                        pendientes += 1
+            except Exception:
+                continue
+        if eventos:
+            eventos.sort(key=lambda e: str(e.get("ts") or ""))
+            usr = [e for e in eventos if e.get("rol") == "usuario"][-4:]
+            tec = [e for e in eventos if e.get("rol") in ("herramienta", "subagente")][-3:]
+            lineas = ["[CONTINUIDAD RECIENTE (provisional, sin confirmar como oficial)]"]
+            for e in usr:
+                hora = str(e.get("ts", ""))[11:16] or str(e.get("ts", ""))[:10]
+                lineas.append(f"- {hora} [{e.get('origen', '?')}] {str(e.get('texto', ''))[:180]}")
+            for e in tec:
+                hora = str(e.get("ts", ""))[11:16] or str(e.get("ts", ""))[:10]
+                lineas.append(f"- {hora} [{e.get('origen', '?')}/pista] {str(e.get('texto', ''))[:150]}")
+            out.append("\n".join(lineas))
+        if pendientes:
+            out.append(
+                f"[CAPTURA] {pendientes} evento(s) reciente(s) pendientes de pasar a limpio "
+                "(ejecuta: python ~/certeza/certeza.py capturar limpiar --carpeta .)"
+            )
+
+    # 3. Contradicciones esperando confirmacion
+    cpath = mem / ".mem" / "contradicciones.jsonl"
+    if cpath.is_file():
+        abiertas = 0
+        for ln in read_text(cpath).splitlines():
+            if not ln.strip():
+                continue
+            try:
+                if json.loads(ln).get("estado", "abierta") == "abierta":
+                    abiertas += 1
+            except Exception:
+                continue
+        if abiertas:
+            out.append(
+                f"[CAPTURA] {abiertas} contradiccion(es) con decisiones vigentes esperando tu confirmacion "
+                "(certeza capturar resolver <id> aprobar|descartar)"
+            )
+    return out
+
+
+_AL_ARRANCAR.append(_avisos_continuidad_y_lecciones)
 
 
 # =====================================================================
@@ -11456,16 +11949,17 @@ def _capa_manejar_search(root: Path, args) -> bool:
     if not priv:
         return False
     bloques = [("proyecto", search_docs(root, args.query, limit=args.limit,
-                                        include_overturned=args.include_overturned), "")]
+                                        include_overturned=args.include_overturned, sin_semantico=True), "")]
     if priv["error"]:
         bloques.append(("privada", [], f"No disponible ({priv['error']})."))
     else:
         bloques.append(("privada", search_docs(priv["carpeta"], args.query, limit=args.limit,
-                                               include_overturned=args.include_overturned), ""))
+                                               include_overturned=args.include_overturned, sin_semantico=True), ""))
     if args.json:
         print(json.dumps([dict(r, capa=c) for c, rs, _ in bloques for r in rs], ensure_ascii=False, indent=2))
     else:
-        print("\n".join(f"[capa: {c}]\n{aviso or format_search_output(rs)}" for c, rs, aviso in bloques))
+        compacto = not getattr(args, "con_fragmento", False)
+        print("\n".join(f"[capa: {c}]\n{aviso or format_search_output(rs, compacto=compacto)}" for c, rs, aviso in bloques))
     return True
 
 
@@ -12241,6 +12735,7 @@ def main() -> None:
     p_s.add_argument("query")
     p_s.add_argument("--limit", type=int, default=5)
     p_s.add_argument("--include-overturned", action="store_true")
+    p_s.add_argument("--con-fragmento", action="store_true", help="Incluye el fragmento completo en cada resultado")
     p_s.add_argument("--json", action="store_true")
     p_e = sub.add_parser("expand")
     p_e.add_argument("id")
@@ -12253,7 +12748,7 @@ def main() -> None:
     p_ask.add_argument("--json", action="store_true")
     p_ask.add_argument("--alt", action="append", default=[],
                        help="Reformulacion de la misma pregunta (repetible): solo se usa si la original no encuentra nada")
-    p_rel = sub.add_parser("relacionados")
+    p_rel = sub.add_parser("relacionados", aliases=["related"])
     p_rel.add_argument("id")
     p_rel.add_argument("--saltos", type=int, choices=(1, 2), default=1)
     p_rel.add_argument("--limit", type=int, default=8)
@@ -12302,9 +12797,10 @@ def main() -> None:
     p_ff.add_argument("--include-overturned", action="store_true")
     p_ff.add_argument("--json", action="store_true")
     sub.add_parser("stats")
-    sub.add_parser("estado").add_argument("--json", action="store_true")
-    sub.add_parser("lecciones-repetidas")
-    p_arr = sub.add_parser("arranque", help="Sincroniza, avisa y muestra estado y lecciones al empezar")
+    sub.add_parser("estado", aliases=["status"]).add_argument("--json", action="store_true")
+    sub.add_parser("lecciones-repetidas", aliases=["repeated-lessons"])
+    p_arr = sub.add_parser("arranque", aliases=["start", "startup"],
+                           help="Sincroniza, avisa y muestra estado y lecciones al empezar")
     p_arr.add_argument("--solo-avisos", action="store_true")
     p_arr.add_argument("--json", action="store_true")
     for hook in ("session-start", "pre-compact", "hook-check"):
@@ -12356,10 +12852,13 @@ def _dispatch(root: Path, args) -> None:
         print(json.dumps(info, ensure_ascii=False))
     elif args.cmd in ("search", "for-file"):
         if args.cmd == "search":
-            res = search_docs(root, args.query, limit=args.limit, include_overturned=args.include_overturned)
+            res = search_docs(root, args.query, limit=args.limit, include_overturned=args.include_overturned,
+                              sin_semantico=True)
+            compacto = not getattr(args, "con_fragmento", False)
         else:
             res = for_file_docs(root, args.path, limit=args.limit, include_overturned=args.include_overturned)
-        print(json.dumps(res, ensure_ascii=False, indent=2) if args.json else format_search_output(res))
+            compacto = False
+        print(json.dumps(res, ensure_ascii=False, indent=2) if args.json else format_search_output(res, compacto=compacto))
     elif args.cmd == "ask":
         out = ask(root, args.query, limit=args.limit, max_chars=args.max_chars, alts=args.alt)
         if args.json:
@@ -12368,7 +12867,7 @@ def _dispatch(root: Path, args) -> None:
             print(out["texto"] + (f"\n{out['texto_zona_gris']}" if out.get("texto_zona_gris") else ""))
     elif args.cmd == "expand":
         print(expand_doc(root, args.id, query=args.query, max_chars=args.max_chars))
-    elif args.cmd == "relacionados":
+    elif args.cmd in ("relacionados", "related"):
         with Ctx(root) as ctx:
             c, err = get_doc(ctx, args.id)
             rel = _related_ctx(ctx, args.id, args.saltos, args.limit, args.include_overturned) if c else []
@@ -12386,7 +12885,7 @@ def _dispatch(root: Path, args) -> None:
                 print(f"{'  ' * (r['salto'] - 1)}{r['dir']} [{r['id']}] {r['titulo']}{anulada}{via}")
     elif args.cmd == "stats":
         print(stats_report(root))
-    elif args.cmd == "estado":
+    elif args.cmd in ("estado", "status"):
         rep = status_report(root)
         if args.json:
             print(json.dumps(rep, ensure_ascii=False, indent=2))
@@ -12407,7 +12906,7 @@ def _dispatch(root: Path, args) -> None:
                     print(f"Ultimo error de nube: {n['ultimo_error']}")
             for p in rep["extra_dirs_problemas"]:
                 print(f"Aviso: {p}")
-    elif args.cmd == "arranque":
+    elif args.cmd in ("arranque", "start", "startup"):
         res = _arranque_con_extensiones(root)  # primero: pull e inbox pueden cambiar estado.md antes de leerlo
         avisos = res["avisos"]
         if args.solo_avisos and not args.json:
@@ -12425,7 +12924,7 @@ def _dispatch(root: Path, args) -> None:
         print("AVISO MEMORIA:\n" + "\n".join(avisos) if avisos else "OK: memoria al dia (sin conflictos ni avisos).")
         for nombre, txt in textos.items():
             print(f"\n===== memoria/{nombre}.md =====\n{txt.rstrip()}")
-    elif args.cmd == "lecciones-repetidas":
+    elif args.cmd in ("lecciones-repetidas", "repeated-lessons"):
         reps = find_repeated_lessons(root)
         if not reps:
             print("Sin lecciones repetidas detectadas en memoria/lecciones.md.")
@@ -12485,7 +12984,7 @@ def _dispatch(root: Path, args) -> None:
 if __name__ == "__main__":
     main()
 '''
-_MEM_SHA = "d528ce0a00f9e7a4"
+_MEM_SHA = "3d63a2864da80cf2"
 
 
 def _mem_bc_cargar(src, sha, ruta_archivo):

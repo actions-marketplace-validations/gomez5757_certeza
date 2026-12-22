@@ -3,6 +3,36 @@
 All notable changes to certeza. Versions follow `X.Y.Z`; every version point is kept in sync by
 `python herramientas/subir_version.py --check`.
 
+## 1.2.0 - 2026-12-22
+
+Compact lexical search, clearer alternatives, continuous capture with encrypted drafts, startup lessons,
+external folder queries, and lightweight real-usage telemetry — with **0 new mandatory dependencies** and
+all test suites green (1,991 core + 91 server).
+
+### Added
+
+- **Compact 5-line lexical `search` (`motor/cli.py`, `motor/expandir.py`, `plantilla/seccion-memoria.md`):**
+  returns 5 clean title lines by default (lexical-only in CLI, ~31% lower real session token cost at equal
+  recall), automatically appending a short 65-char preview only for duplicate titles, short (≤3 words)
+  decision titles, or quarantined entries. Full snippets remain available via `--con-fragmento`.
+- **Titled alternatives in `ask` (`motor/pasaje.py`):** `[VERIFICA]` bands now display each alternative's
+  title next to its ID instead of bare IDs.
+- **Lightweight local usage tracking (`motor/telemetria.py`):** `query.log` and `mem.py stats` now record
+  returned IDs on `search`/`ask` and document opens on `expand` (without storing query text unless opt-in),
+  reporting open-after-search and re-search rates over a 120 s window.
+- **Continuous capture, startup lessons, and living skills (`ingesta/captura.py`, `comandos/capturar.py`):**
+  encrypted draft capture, `[LECCIONES VIGENTES]` surfaced at boot, and living skills workflow.
+- **External folder queries, state concurrency, temporal relations, and user profiles (`comandos/carpeta.py`):**
+  query external folders cleanly, safe concurrent state updates, temporal relation support, and profiles.
+- **English CLI aliases & benchmark comparison (`docs/comparison.md`):** full English command aliases
+  (`setup`/`init`, `start`, `status`, `cloud`, `connect`, `handover`, `view`, `health`, `pulse`, `ask-all`)
+  and documented comparison against Basic Memory, qmd, claude-mem, MemPalace, and Mem0.
+
+### Fixed
+
+- `tests/test_golden_salida.py`: use current date for synthetic golden notes so tests do not age past 30 days.
+- `ingesta/captura.py`: replace personal name literal in example text (`test_higiene_oss.py`).
+
 ## 1.1.0 - 2026-12-20
 
 Major performance, memory, and precision release plus an on-demand agent skills catalog — with **0 new
