@@ -715,7 +715,10 @@ def _docx_parts(data: bytes) -> tuple[list[tuple[str, str]], list[list[list[str]
         import docx
     except ImportError:
         return _docx_parts_stdlib(data)
-    document = docx.Document(io.BytesIO(data))
+    try:
+        document = docx.Document(io.BytesIO(data))
+    except Exception:
+        return _docx_parts_stdlib(data)
     paras = [(para.style.name if para.style is not None else "", para.text) for para in document.paragraphs]
     tables = [[[cell.text for cell in row.cells] for row in table.rows] for table in document.tables]
     return paras, tables

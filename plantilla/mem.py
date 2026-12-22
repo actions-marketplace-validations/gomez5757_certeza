@@ -2114,7 +2114,10 @@ def _docx_parts(data: bytes) -> tuple[list[tuple[str, str]], list[list[list[str]
         import docx
     except ImportError:
         return _docx_parts_stdlib(data)
-    document = docx.Document(io.BytesIO(data))
+    try:
+        document = docx.Document(io.BytesIO(data))
+    except Exception:
+        return _docx_parts_stdlib(data)
     paras = [(para.style.name if para.style is not None else "", para.text) for para in document.paragraphs]
     tables = [[[cell.text for cell in row.cells] for row in table.rows] for table in document.tables]
     return paras, tables
@@ -12984,7 +12987,7 @@ def _dispatch(root: Path, args) -> None:
 if __name__ == "__main__":
     main()
 '''
-_MEM_SHA = "3d63a2864da80cf2"
+_MEM_SHA = "12f27af42b496816"
 
 
 def _mem_bc_cargar(src, sha, ruta_archivo):
