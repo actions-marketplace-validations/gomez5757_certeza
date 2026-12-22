@@ -107,7 +107,7 @@ def _lre(pattern: str, flags: int = 0) -> _LRE:
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
-MOTOR_VERSION = "1.2.0"  # fuente unica: pyproject.toml (sincronizado por ensamblar_mem.py)
+MOTOR_VERSION = "1.2.1"  # fuente unica: pyproject.toml (sincronizado por ensamblar_mem.py)
 KB = 1024
 BOOT_TARGET_KB = 12
 LIMITES = {
@@ -12987,7 +12987,7 @@ def _dispatch(root: Path, args) -> None:
 if __name__ == "__main__":
     main()
 '''
-_MEM_SHA = "12f27af42b496816"
+_MEM_SHA = "16cdce1ba0be7091"
 
 
 def _mem_bc_cargar(src, sha, ruta_archivo):

@@ -103,7 +103,7 @@ def _lre(pattern: str, flags: int = 0) -> _LRE:
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
-MOTOR_VERSION = "1.2.0"  # fuente unica: pyproject.toml (sincronizado por ensamblar_mem.py)
+MOTOR_VERSION = "1.2.1"  # fuente unica: pyproject.toml (sincronizado por ensamblar_mem.py)
 KB = 1024
 BOOT_TARGET_KB = 12
 LIMITES = {

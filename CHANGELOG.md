@@ -3,6 +3,13 @@
 All notable changes to certeza. Versions follow `X.Y.Z`; every version point is kept in sync by
 `python herramientas/subir_version.py --check`.
 
+## 1.2.1 - 2026-12-22
+
+### Fixed
+
+- `motor/indice.py`: if `python-docx` cannot open a `.docx`, fall back to the standard-library reader instead of
+  failing. This fixes the 1.2.0 CI failure in `tests/test_carpeta_externa.py`.
+
 ## 1.2.0 - 2026-12-22
 
 Compact lexical search, clearer alternatives, continuous capture with encrypted drafts, startup lessons,

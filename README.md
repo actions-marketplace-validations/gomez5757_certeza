@@ -11,7 +11,7 @@ Unlike Mem0 (FastAPI + Postgres/pgvector + Neo4j) or Zep/Graphiti (graph server/
 - **Optional E2EE cloud & desktop app:** `MEM3` AES-256-GCM encrypted vault, native Tauri v2 desktop app, optional self-hosted team server (`certeza-server`), and zero-LLM Git PR gate (`certeza-puerta`).
 - **Technical and non-technical projects:** code repos, law/consulting case files, operations or study folders.
 
-> Status: **v1.2.0** open-source release (MIT). Full Spanish/English CLI (`--lang en|es`, with English aliases for all major commands: `setup`/`init`, `start`, `status`, `cloud`, `connect`, `handover`, `view`, `health`, `pulse`, `ask-all`, etc.) and desktop UI, 2,600+ automated tests, and statically audited with Cloudflare `security-audit` and Google `mantis` threat-modeling.
+> Status: **v1.2.1** open-source release (MIT). Full Spanish/English CLI (`--lang en|es`, with English aliases for all major commands: `setup`/`init`, `start`, `status`, `cloud`, `connect`, `handover`, `view`, `health`, `pulse`, `ask-all`, etc.) and desktop UI, 2,600+ automated tests, and statically audited with Cloudflare `security-audit` and Google `mantis` threat-modeling.
 
 ![certeza abstention demo](docs/imagenes/abstencion-demo.gif)
 
