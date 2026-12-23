@@ -35,14 +35,11 @@ PyPI no admite reutilizar un número de versión. Si algo sale mal, se sube X.Y.
 
 ## 3. MCP Registry
 
-1. Instala `mcp-publisher`, con `brew install mcp-publisher` o el binario de https://github.com/modelcontextprotocol/registry/releases.
-2. Edita distribucion/registro-mcp/server.json: `version`, `packages[0].version`, el `identifier` (URL del paso 2) y el `fileSha256` (hash del paso 3 de "Antes de publicar").
-3. Valida: `mcp-publisher validate distribucion/registro-mcp/server.json`.
-4. Inicia sesión: `mcp-publisher login github`. Se abre el flujo de GitHub para el espacio de nombres `io.github.OWNER`.
-5. Publica: `mcp-publisher publish distribucion/registro-mcp/server.json`.
-6. Comprueba: `curl "https://registry.modelcontextprotocol.io/v0.1/servers?search=io.github.OWNER/certeza"`.
+1. Edita distribucion/registro-mcp/server.json: `version`, `packages[0].version`, el `identifier` (URL del paso 2) y el `fileSha256` (hash del paso 3 de "Antes de publicar"), y súbelo a `main`.
+2. En GitHub, en Actions, abre "Publicar en MCP Registry" y pulsa "Run workflow" sobre `main`. El flujo comprueba la huella del .mcpb de la release, valida la ficha y publica con la identidad de GitHub (OIDC), sin códigos ni tokens.
+3. Comprueba: `curl "https://registry.modelcontextprotocol.io/v0.1/servers?search=io.github.OWNER/certeza"`.
 
-Antes del paso 5, revisa en la guía del registro qué verifica para paquetes de tipo mcpb. Esa comprobación no está confirmada en este repositorio.
+Si el flujo no está disponible, se puede publicar a mano con `mcp-publisher` (https://github.com/modelcontextprotocol/registry/releases): `validate`, `login github` y `publish`, con distribucion/registro-mcp/server.json. `login github` pide autorizar un código que caduca a los 15 minutos.
 
 ## 4. Plugin de Claude Code
 

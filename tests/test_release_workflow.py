@@ -76,3 +76,18 @@ def test_documento_de_publicacion_cubre_los_cuatro_canales():
     texto = (RAIZ / "docs" / "publicar.md").read_text(encoding="utf-8")
     for canal in ("PyPI", "MCP Registry", "Claude", "GitHub Releases"):
         assert canal in texto, canal
+
+
+def test_registro_mcp_manual_con_oidc_y_huella_fijada():
+    texto = (WORKFLOW.parent / "registro-mcp.yml").read_text(encoding="utf-8")
+    assert re.findall(r"(?m)^  ([a-z_]+):", _seccion(texto, "on")) == ["workflow_dispatch"]
+    assert _seccion(texto, "permissions").strip() == "contents: read"
+    jobs = _jobs(texto)
+    assert set(jobs) == {"publicar-registro"}
+    bloque = jobs["publicar-registro"]
+    assert "if: github.ref == 'refs/heads/main'" in bloque
+    assert "id-token: write" in bloque
+    assert "login github-oidc" in bloque
+    assert re.search(r"MCP_PUBLISHER_SHA256: [0-9a-f]{64}\n", bloque)
+    assert "releases/latest" not in texto
+    assert "secrets." not in texto
