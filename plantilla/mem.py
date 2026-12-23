@@ -107,7 +107,7 @@ def _lre(pattern: str, flags: int = 0) -> _LRE:
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
-MOTOR_VERSION = "1.2.1"  # fuente unica: pyproject.toml (sincronizado por ensamblar_mem.py)
+MOTOR_VERSION = "1.2.2"  # fuente unica: pyproject.toml (sincronizado por ensamblar_mem.py)
 KB = 1024
 BOOT_TARGET_KB = 12
 LIMITES = {
@@ -177,6 +177,7 @@ PERSONA_ON = True  # 2: "quien/who" exige un nombre propio que no este en la con
 PERSONA_V2_ON = True  # Ola 5: "que <empresa/constructora/firma/proveedor...>" tambien pide nombre propio u org
 IMPORTE_V2_ON = True  # 2: "cuanto" o "que/cual es" + sueldo, salario, cuota u honorarios piden un importe
 IMPORTE_V3_ON = True  # Ola 5: verbos de coste/pago en pasado ("cuanto se pago/costo/encarecio") piden importe
+CRITERIO_DINERO_ON = True  # "que pesa mas, coste o calidad" pide una preferencia, no un importe
 PREMISA_V2_ON = True  # 3: premisa antes que tipo; "sin" no niega; "se retira" y "aplazado" desmienten
 PREMISA_V3_ON = True  # Ola 5: "no tiene"/"prohibido" desmienten; pregunta con premisa negativa refutada por afirmacion
 CONSENSO_PARAFRASIS_ON = True  # Ola 5: consenso bi-encoder + cross-encoder en parafrasis/bilingue sin solape lexico
@@ -8063,10 +8064,30 @@ _PALABRAS_FECHA = (set(MES_NUM) | set(DIA_NUM) | {d + "s" for d in DIA_NUM} | {
     "days", "daily", "weekly", "monthly"})
 
 
+# El dinero como criterio ("que prefiere cuando chocan rapidez, coste y calidad"): se pide una preferencia y la buena
+# respuesta no trae importe. Hacen falta las tres senales: dinero, otro criterio y verbo de preferir o chocar. Si
+# pregunta una cantidad ("cuanto", "que precio", "cual es el coste"), sigue pidiendo importe.
+_CRITERIO_DINERO_RE = _lre(r"\b(?:precio|coste|costo|price|cost)s?\b")
+_CRITERIO_OTRO_RE = _lre(r"\b(?:rapidez|velocidad|calidad|fiabilidad|seguridad|sencillez|precision|speed|quality|"
+                         r"reliability|safety|security|simplicity|accuracy)\b")
+_CRITERIO_VERBO_RE = _lre(r"\b(?:prefer\w*|prefier\w*|prioriz\w*|prioridad\w*|priorit\w*|pesa|pesan|importa|importan|choca|"
+                          r"chocan|sacrific\w*|matters?|conflict\w*|trade-?offs?)\b")
+_CRITERIO_CANTIDAD_RE = _lre(
+    r"\bcuant[oa]s?\b|\bhow (?:much|many)\b|"
+    r"\b(?:que|cual(?:es)?(?: es| son| fue| era)?(?: el| los)?|what(?: is| was| are)?(?: the)?|which)\s+"
+    r"(?:precio|coste|costo|price|cost)s?\b")
+
+
+def _dinero_como_criterio(f: str) -> bool:
+    return bool(CRITERIO_DINERO_ON and _CRITERIO_DINERO_RE.search(f) and _CRITERIO_OTRO_RE.search(f)
+                and _CRITERIO_VERBO_RE.search(f) and not _CRITERIO_CANTIDAD_RE.search(f))
+
+
 def tipo_pedido(query: str) -> str:
     """"version", "cifra", "fecha" o "" segun lo que la pregunta pide explicitamente."""
     f = fold(query).strip()
-    return next((t for t, rx in _PIDE_TIPO if rx.search(f)), "")
+    tipo = next((t for t, rx in _PIDE_TIPO if rx.search(f)), "")
+    return "" if tipo == "cifra" and _dinero_como_criterio(f) else tipo
 
 
 # Premisa desmentida: la consulta da por hecho algo (sin negarlo ella misma) y la frase del pasaje que habla de eso
@@ -8236,7 +8257,7 @@ def subtipo_pedido(query: str) -> str:
         sub = "importe"
     if not sub and IMPORTE_V3_ON and _PIDE_PUNTUACION.search(f):
         sub = "puntuacion"
-    return sub
+    return "" if sub == "importe" and _dinero_como_criterio(f) else sub
 
 
 _PERIODO_TARIFA = (
@@ -12987,7 +13008,7 @@ def _dispatch(root: Path, args) -> None:
 if __name__ == "__main__":
     main()
 '''
-_MEM_SHA = "16cdce1ba0be7091"
+_MEM_SHA = "90dc103cf5d8e90e"
 
 
 def _mem_bc_cargar(src, sha, ruta_archivo):

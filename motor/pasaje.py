@@ -814,10 +814,30 @@ _PALABRAS_FECHA = (set(MES_NUM) | set(DIA_NUM) | {d + "s" for d in DIA_NUM} | {
     "days", "daily", "weekly", "monthly"})
 
 
+# El dinero como criterio ("que prefiere cuando chocan rapidez, coste y calidad"): se pide una preferencia y la buena
+# respuesta no trae importe. Hacen falta las tres senales: dinero, otro criterio y verbo de preferir o chocar. Si
+# pregunta una cantidad ("cuanto", "que precio", "cual es el coste"), sigue pidiendo importe.
+_CRITERIO_DINERO_RE = _lre(r"\b(?:precio|coste|costo|price|cost)s?\b")
+_CRITERIO_OTRO_RE = _lre(r"\b(?:rapidez|velocidad|calidad|fiabilidad|seguridad|sencillez|precision|speed|quality|"
+                         r"reliability|safety|security|simplicity|accuracy)\b")
+_CRITERIO_VERBO_RE = _lre(r"\b(?:prefer\w*|prefier\w*|prioriz\w*|prioridad\w*|priorit\w*|pesa|pesan|importa|importan|choca|"
+                          r"chocan|sacrific\w*|matters?|conflict\w*|trade-?offs?)\b")
+_CRITERIO_CANTIDAD_RE = _lre(
+    r"\bcuant[oa]s?\b|\bhow (?:much|many)\b|"
+    r"\b(?:que|cual(?:es)?(?: es| son| fue| era)?(?: el| los)?|what(?: is| was| are)?(?: the)?|which)\s+"
+    r"(?:precio|coste|costo|price|cost)s?\b")
+
+
+def _dinero_como_criterio(f: str) -> bool:
+    return bool(CRITERIO_DINERO_ON and _CRITERIO_DINERO_RE.search(f) and _CRITERIO_OTRO_RE.search(f)
+                and _CRITERIO_VERBO_RE.search(f) and not _CRITERIO_CANTIDAD_RE.search(f))
+
+
 def tipo_pedido(query: str) -> str:
     """"version", "cifra", "fecha" o "" segun lo que la pregunta pide explicitamente."""
     f = fold(query).strip()
-    return next((t for t, rx in _PIDE_TIPO if rx.search(f)), "")
+    tipo = next((t for t, rx in _PIDE_TIPO if rx.search(f)), "")
+    return "" if tipo == "cifra" and _dinero_como_criterio(f) else tipo
 
 
 # Premisa desmentida: la consulta da por hecho algo (sin negarlo ella misma) y la frase del pasaje que habla de eso
@@ -987,7 +1007,7 @@ def subtipo_pedido(query: str) -> str:
         sub = "importe"
     if not sub and IMPORTE_V3_ON and _PIDE_PUNTUACION.search(f):
         sub = "puntuacion"
-    return sub
+    return "" if sub == "importe" and _dinero_como_criterio(f) else sub
 
 
 _PERIODO_TARIFA = (
