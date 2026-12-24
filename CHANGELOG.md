@@ -3,6 +3,18 @@
 All notable changes to certeza. Versions follow `X.Y.Z`; every version point is kept in sync by
 `python herramientas/subir_version.py --check`.
 
+## 1.2.2 - 2026-12-23
+
+### Fixed
+
+- `certeza nube bootstrap` recovers the memory even if the search models were never uploaded to the cloud.
+- `ask` no longer demands an amount when money is only one of the criteria ("what matters more, cost or quality").
+- Semantic search failed to load on new installs since `tokenizers` 1.0.0 (2026-12-15) removed the functions certeza
+  uses. The supported range is now pinned (`tokenizers<1`).
+- `certeza skills` failed with `ModuleNotFoundError` when certeza was installed from PyPI.
+- `certeza-server`: the limit of 20 failed keys now covers the last 60 seconds instead of each clock minute, which
+  allowed up to 40 attempts in a row.
+
 ## 1.2.1 - 2026-12-22
 
 ### Fixed

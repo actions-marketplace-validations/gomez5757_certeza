@@ -808,3 +808,22 @@ def test_cli_estado_muestra_espejos_sin_secretos(entorno_aislado, tmp_path):
     cf.save_persisted(guardado)
     r = _cli("estado")
     assert "espejo 1: gdrive" in r.stdout and "rt-secreto-9" not in r.stdout and "carpeta" in r.stdout
+
+
+def test_cli_bootstrap_sin_modelos_en_la_nube_recupera_la_memoria(entorno_aislado, tmp_path, monkeypatch):
+    boveda = tmp_path / "boveda"
+    assert _cli("configurar", "--tipo", "carpeta", "--ruta", str(boveda)).returncode == 0
+    a = crear_proyecto(tmp_path, "A")
+    nota(a, "tarifas.md", "Envio urgente: 14,50 EUR.", name="tarifas")
+    guardado = cf.load_persisted()
+    assert ns.sync(a, "push", cfg=guardado, backend=bk.FolderBackend(boveda))["accion"] == "subido"
+    rid = registro.remote_id_de(a)
+    nueva = tmp_path / "equipo-nuevo"
+    r = _cli("bootstrap", "--id", rid, "--carpeta", str(nueva),
+             env={"CERTEZA_PROYECTOS": str(tmp_path / "registro-nuevo.json")})
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "Traceback" not in r.stderr and "instalar-semantico" in r.stdout
+    assert "14,50" in (nueva / "memoria" / "notas" / "tarifas.md").read_text(encoding="utf-8")
+    assert (nueva / "memoria" / "mem.py").is_file()
+    r = _cli("bajar-modelos")
+    assert r.returncode != 0 and "Traceback" not in r.stderr and "instalar-semantico" in r.stdout

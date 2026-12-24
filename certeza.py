@@ -1140,8 +1140,9 @@ def cmd_ask_todos(args) -> None:
 # =====================================================================
 def _check_pkg(mod_name: str) -> bool:
     try:
-        __import__(mod_name)
-        return True
+        mod = __import__(mod_name)
+        # tokenizers 1.0 quito las funciones que usa el motor: instalada, pero no sirve.
+        return mod_name != "tokenizers" or hasattr(mod.Tokenizer, "enable_truncation")
     except Exception:
         return False
 
@@ -1151,6 +1152,7 @@ def cmd_instalar_semantico(args) -> None:
 
     pkgs = ["onnxruntime", "tokenizers", "numpy", "huggingface_hub"]
     faltan = [p for p in pkgs if not _check_pkg(p)]
+    instalar = " ".join('"tokenizers<1"' if p == "tokenizers" else p for p in faltan)
     if args.estado:
         print(i18n.t("cli.semantico.titulo"))
         print(i18n.t("cli.semantico.carpeta", carpeta=modelos.models_dir()))
@@ -1163,11 +1165,11 @@ def cmd_instalar_semantico(args) -> None:
                 print(i18n.t("cli.semantico.modelo", estado="OK" if ok else "--", rol=s["rol"], carpeta=s["carpeta"],
                              tamano=s["tamano"], licencia=s["licencia"]))
         if faltan:
-            print(i18n.t("cli.semantico.dependencias", paquetes=" ".join(faltan)))
+            print(i18n.t("cli.semantico.dependencias", paquetes=instalar))
         return
     motor().politica_exigir_red("la instalacion de la capa semantica (descarga de modelos)")
     if faltan:
-        print(i18n.t("cli.semantico.faltan", faltan=", ".join(faltan), paquetes=" ".join(faltan)))
+        print(i18n.t("cli.semantico.faltan", faltan=", ".join(faltan), paquetes=instalar))
         print(i18n.t("cli.semantico.sin_ellos"))
         sys.exit(1)
     specs = modelos.PROFILES[args.perfil]

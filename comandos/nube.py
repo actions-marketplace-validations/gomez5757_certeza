@@ -104,6 +104,7 @@ MENSAJES_NUBE_CLI = {
         "nube.cli.historial_legado": "Copias del formato antiguo (restaurables con --revision legado o el sello): {lista}",
         "nube.cli.subidos_modelos": "[OK] Subidos {n} archivo(s) de modelos verificados ({perfil}).",
         "nube.cli.modelos_bajados": "[OK] Modelos ({perfil}): {n} descargado(s) y verificados por hash.",
+        "nube.cli.modelos_no_subidos": "[AVISO] La nube no tiene los modelos del perfil {perfil}. La busqueda por palabras ya funciona; para instalarlos en este equipo: python certeza.py instalar-semantico",
         "nube.cli.bootstrap_falta_id": "[ERROR] Indica --id (o --proyecto) del proyecto a bajar",
         "nube.cli.sin_proyecto": "No hay ningun proyecto registrado con id o nombre '{proyecto}'",
         "nube.cli.secreto_linea": "  [SECRETO] {s}",
@@ -202,6 +203,7 @@ MENSAJES_NUBE_CLI = {
         "nube.cli.historial_legado": "Copies in the old format (restorable with --revision legado or the seal): {lista}",
         "nube.cli.subidos_modelos": "[OK] Uploaded {n} verified model file(s) ({perfil}).",
         "nube.cli.modelos_bajados": "[OK] Models ({perfil}): {n} downloaded and verified by hash.",
+        "nube.cli.modelos_no_subidos": "[WARN] The cloud has no models for the {perfil} profile. Keyword search already works; to install them on this machine: python certeza.py instalar-semantico",
         "nube.cli.bootstrap_falta_id": "[ERROR] Pass --id (or --proyecto) of the project to download",
         "nube.cli.sin_proyecto": "No registered project has the id or name '{proyecto}'",
         "nube.cli.secreto_linea": "  [SECRETO] {s}",
@@ -721,9 +723,8 @@ def cmd_nube(args) -> None:
             up = modelos.push_models(backend, modelos.PROFILES[args.perfil])
             print(i18n.t("nube.cli.subidos_modelos", n=len(up), perfil=args.perfil))
         elif args.accion in ("bajar-modelos", "bootstrap"):
-            dl = modelos.pull_models(backend, modelos.PROFILES[args.perfil], force=args.forzar)
-            print(i18n.t("nube.cli.modelos_bajados", perfil=args.perfil, n=len(dl)))
-            if args.accion == "bootstrap":
+            codigo = 0
+            if args.accion == "bootstrap":  # primero la memoria: los modelos son opcionales y pueden faltar
                 if not (args.id or args.proyecto):
                     print(i18n.t("nube.cli.bootstrap_falta_id"))
                     sys.exit(nb.CONFIG)
@@ -733,6 +734,15 @@ def cmd_nube(args) -> None:
                 res = nb.sync(carpeta, "pull", backend=backend, cfg=cfg)
                 c._asegurar_motor(carpeta)
                 c._imprimir_res(res, False)
-                sys.exit(res["codigo"])
+                codigo = res["codigo"]
+            try:
+                dl = modelos.pull_models(backend, modelos.PROFILES[args.perfil], force=args.forzar)
+                print(i18n.t("nube.cli.modelos_bajados", perfil=args.perfil, n=len(dl)))
+            except nb.NotFound:
+                print(i18n.t("nube.cli.modelos_no_subidos", perfil=args.perfil))
+                if args.accion == "bajar-modelos":
+                    codigo = nb.CONFIG
+            if codigo or args.accion == "bootstrap":
+                sys.exit(codigo)
     finally:
         backend.close()

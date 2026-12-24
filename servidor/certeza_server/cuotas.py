@@ -7,13 +7,17 @@ Contadores en memoria del proceso principal: valen para un contenedor (fase 1). 
 """
 from __future__ import annotations
 
+import math
 import threading
 import time
+from collections import deque
 
 from .motor_ref import motor
 
 ESCRITURAS_MINUTO = 120
 FALLOS_MINUTO = 20
+VENTANA_S = 60.0
+MAX_CUBOS = 100_000
 
 
 class CuotaExcedida(Exception):
@@ -34,7 +38,7 @@ class Cuotas:
         self._dia: dict[str, tuple[int, int]] = {}  # espacio -> (dia, pares)
         self._minuto: dict[str, tuple[int, int]] = {}  # espacio -> (minuto, pares)
         self._escrituras: dict[str, tuple[int, int]] = {}  # espacio -> (minuto, escrituras)
-        self._fallos: dict[tuple[str, str], tuple[int, int]] = {}  # (ip, cubo) -> (minuto, intentos sin verificar)
+        self._fallos: dict[tuple[str, str], deque] = {}  # (ip, cubo) -> horas de los intentos sin verificar
 
     def comprobar_alts(self, alts: list, limites: dict) -> None:
         tope = min(int(limites.get("max_alts", 2)), int(motor.ASK_MAX_ALTS))
@@ -77,17 +81,35 @@ class Cuotas:
 
     def reservar_intento(self, ip: str, cubo: str) -> None:
         """Antes de calcular scrypt, de forma atomica: cada (IP real, cubo de la credencial) tiene FALLOS_MINUTO
-        intentos sin verificar por minuto. Una rafaga en paralelo no pasa del tope porque se reserva antes de
-        calcular. El cubo sale de `Control.cubo`: las claves inventadas no gastan el cupo de una clave real."""
-        self._ventana(self._fallos, (ip, cubo), FALLOS_MINUTO, "TOO_MANY_FAILURES", True)
+        intentos sin verificar en los ultimos 60 s. La ventana es deslizante: con minutos de reloj, un cambio de
+        minuto daba el doble de intentos seguidos. Una rafaga en paralelo no pasa del tope porque se reserva antes
+        de calcular. El cubo sale de `Control.cubo`: las claves inventadas no gastan el cupo de una clave real."""
+        ahora = self.reloj()
+        with self._lock:
+            if len(self._fallos) >= MAX_CUBOS and (ip, cubo) not in self._fallos:
+                self._fallos = {k: v for k, v in self._fallos.items() if self._recientes(v, ahora)}
+                if len(self._fallos) >= MAX_CUBOS:
+                    self._fallos.clear()
+            intentos = self._recientes(self._fallos.setdefault((ip, cubo), deque()), ahora)
+            if len(intentos) >= FALLOS_MINUTO:
+                raise CuotaExcedida("TOO_MANY_FAILURES", max(1, math.ceil(intentos[0] + VENTANA_S - ahora)))
+            intentos.append(ahora)
+
+    @staticmethod
+    def _recientes(intentos: deque, ahora: float) -> deque:
+        """Quita los intentos de hace mas de 60 s (y los futuros, si el reloj del equipo ha retrocedido)."""
+        while intentos and not 0 <= ahora - intentos[0] < VENTANA_S:
+            intentos.popleft()
+        return intentos
 
     def devolver_intento(self, ip: str, cubo: str) -> None:
         """La credencial resulto valida (o el fallo no era de credencial): no cuenta como fallo."""
-        minuto = int(self.reloj() // 60)
         with self._lock:
-            prev = self._fallos.get((ip, cubo))
-            if prev and prev[0] == minuto and prev[1] > 0:
-                self._fallos[(ip, cubo)] = (minuto, prev[1] - 1)
+            intentos = self._fallos.get((ip, cubo))
+            if intentos:
+                intentos.pop()
+            if not intentos:
+                self._fallos.pop((ip, cubo), None)
 
     def uso(self, espacio: str) -> dict:
         ahora = self.reloj()

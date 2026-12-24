@@ -299,6 +299,41 @@ def test_reserva_de_intentos_atomica_y_devolucion():
     c.reservar_intento("ip", "clave?")
 
 
+def test_el_cambio_de_minuto_no_regala_intentos():
+    from certeza_server.cuotas import FALLOS_MINUTO, CuotaExcedida, Cuotas
+
+    t = [6059.0]
+    c = Cuotas(reloj=lambda: t[0])
+    for i in range(FALLOS_MINUTO):
+        if i == 10:
+            t[0] = 6061.0  # otro minuto de reloj, dos segundos despues
+        c.reservar_intento("ip", "clave:abc")
+    with pytest.raises(CuotaExcedida) as e:
+        c.reservar_intento("ip", "clave:abc")
+    assert e.value.reintentar_s == 58
+    t[0] = 6059.0 + 60  # salen de la ventana solo los 10 primeros
+    for _ in range(10):
+        c.reservar_intento("ip", "clave:abc")
+    with pytest.raises(CuotaExcedida):
+        c.reservar_intento("ip", "clave:abc")
+
+
+def test_los_cubos_caducados_se_purgan_sin_perdonar_a_los_activos(monkeypatch):
+    from certeza_server import cuotas as mod
+
+    monkeypatch.setattr(mod, "MAX_CUBOS", 3)
+    t = [1000.0]
+    c = mod.Cuotas(reloj=lambda: t[0])
+    c.reservar_intento("ip", "viejo1")
+    c.reservar_intento("ip", "viejo2")
+    t[0] += 61
+    for _ in range(mod.FALLOS_MINUTO):
+        c.reservar_intento("ip", "activo")
+    c.reservar_intento("ip", "nuevo")
+    with pytest.raises(mod.CuotaExcedida):
+        c.reservar_intento("ip", "activo")
+
+
 # ---------------------------------------------------------------------------
 # H6: subidas en memoria
 # ---------------------------------------------------------------------------

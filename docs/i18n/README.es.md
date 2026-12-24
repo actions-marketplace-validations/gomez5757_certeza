@@ -11,7 +11,7 @@ A diferencia de Mem0 (FastAPI + Postgres/pgvector + Neo4j) o Zep/Graphiti (servi
 - **Nube E2EE opcional y app de escritorio:** almacén cifrado `MEM3` (AES-256-GCM), app nativa Tauri v2, servidor de equipo autoalojado opcional (`certeza-server`) y puerta Git sin LLM (`certeza-puerta`).
 - **Proyectos técnicos y no técnicos:** repositorios de código, despachos, consultoría, operaciones o estudio.
 
-> Estado: **v1.2.1** de código abierto (MIT). CLI (`--lang es|en`, con alias en inglés en todos los comandos principales: `setup`/`init`, `start`, `status`, `cloud`, `connect`, `handover`, `view`, `health`, `pulse`, `ask-all`, etc.) y aplicación de escritorio en español e inglés, más de 2.600 pruebas automatizadas y auditoría estática con Cloudflare `security-audit` y Google `mantis`.
+> Estado: **v1.2.2** de código abierto (MIT). CLI (`--lang es|en`, con alias en inglés en todos los comandos principales: `setup`/`init`, `start`, `status`, `cloud`, `connect`, `handover`, `view`, `health`, `pulse`, `ask-all`, etc.) y aplicación de escritorio en español e inglés, más de 2.600 pruebas automatizadas y auditoría estática con Cloudflare `security-audit` y Google `mantis`.
 
 ![Demo de abstención de certeza](../../docs/imagenes/abstencion-demo.gif)
 

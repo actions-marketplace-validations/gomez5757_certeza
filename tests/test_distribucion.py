@@ -288,3 +288,38 @@ def test_mcpb_siempre_en_lf():
     crlf = [p.relative_to(RAIZ).as_posix() for p in (DISTRIBUCION / "mcpb").rglob("*")
             if p.is_file() and "__pycache__" not in p.parts and b"\r\n" in p.read_bytes()]
     assert not crlf, crlf
+
+
+def test_el_paquete_incluye_todos_los_modulos_sueltos_que_importa():
+    """Un modulo de la raiz que falte en py-modules funciona en el repositorio y se rompe al instalar desde PyPI."""
+    import ast
+
+    texto = (RAIZ / "pyproject.toml").read_text(encoding="utf-8")
+    bloque = re.search(r"(?ms)^py-modules = \[(.*?)\]", texto).group(1)
+    incluidos = set(re.findall(r'"(\w+)"', bloque))
+    paquetes = [x.replace(".", "/") for x in re.findall(r'"([\w.]+)"', re.search(r"(?ms)^packages = \[(.*?)\]", texto).group(1))]
+    sueltos = {p.stem for p in RAIZ.glob("*.py")}
+    archivos = [RAIZ / f"{m}.py" for m in incluidos] + [p for d in paquetes for p in (RAIZ / d).glob("*.py")]
+    faltan = {}
+    for ruta in archivos:
+        for nodo in ast.walk(ast.parse(ruta.read_text(encoding="utf-8"))):
+            nombres = ([a.name for a in nodo.names] if isinstance(nodo, ast.Import) else
+                       [nodo.module or ""] if isinstance(nodo, ast.ImportFrom) and not nodo.level else [])
+            for n in nombres:
+                if n.split(".")[0] in sueltos - incluidos:
+                    faltan.setdefault(n.split(".")[0], ruta.name)
+    assert not faltan, f"faltan en py-modules: {faltan}"
+
+
+def test_tokenizers_queda_por_debajo_de_la_1(monkeypatch):
+    """La 1.0 quito enable_truncation y enable_padding: sin tope, la busqueda semantica no carga al instalar."""
+    import types
+
+    import certeza
+
+    assert '"tokenizers<1"' in (RAIZ / "pyproject.toml").read_text(encoding="utf-8")
+    nueva = types.SimpleNamespace(Tokenizer=type("Tokenizer", (), {}))
+    monkeypatch.setitem(sys.modules, "tokenizers", nueva)
+    assert not certeza._check_pkg("tokenizers")
+    nueva.Tokenizer.enable_truncation = None
+    assert certeza._check_pkg("tokenizers")

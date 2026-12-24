@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "certeza"
-version = "1.2.1"
+version = "1.2.2"
 description = "Local-first, abstention-first memory for AI coding and work agents: Markdown + JSONL + SQLite, no servers."
 readme = "README.md"
 license = "MIT"
@@ -31,7 +31,7 @@ Issues = "https://github.com/gomez5757/certeza/issues"
 
 [project.optional-dependencies]
 # Optional semantic layer (`certeza instalar-semantico`): ONNX embedder + reranker.
-semantic = ["onnxruntime", "tokenizers", "numpy", "huggingface_hub"]
+semantic = ["onnxruntime", "tokenizers<1", "numpy", "huggingface_hub"]
 # Optional E2EE cloud vault (AES-256-GCM over GitHub Releases, S3/R2, Google Drive, a synced folder or mirrors).
 cloud = ["cryptography", "httpx"]
 # Optional indexing of PDF, Excel and Word files.
@@ -47,7 +47,8 @@ certeza-mcp = "mcp_server:cli"
 # The CLI reads plantilla/, skills/ and automejora/ next to certeza.py, so they are installed next to it
 # (site-packages) as data folders: `pip install .` or the wheel works outside the clone.
 py-modules = ["certeza", "registro", "federacion", "evaluar", "comprobar", "benchmark_duro", "benchmarks_publicos", "calibracion_dura", "calibracion_conformal", "estres_escala",
-              "benchmark_ingesta", "mcp_server", "mcp_tools", "mcp_workspace", "mcp_config", "mcp_accesos"]
+              "benchmark_ingesta", "mcp_server", "mcp_tools", "mcp_workspace", "mcp_config", "mcp_accesos",
+              "skills_catalogo", "skills_vivas"]
 packages = ["motor", "nube", "duro", "ingesta", "plantilla", "automejora", "skills.automejora", "skills.ingerir", "skills.memoria",
             "skills.metaharness", "comandos", "importadores", "visor", "formato"]
 
